@@ -4,6 +4,7 @@ import { Link } from "react-router";
 import { BankIcon, StorefrontIcon } from "@phosphor-icons/react";
 
 import { ApiError } from "../../api/client";
+import { useAnnouncer } from "../../components/Announcer";
 import {
   cancelCashOut,
   getCashOut,
@@ -11,14 +12,16 @@ import {
   resumeCashOut,
   startCashOut,
   submitCashOut,
+  submitCashOutIdentity,
   useCashOutBalance,
   useCashOuts,
   verifyCashOutAnchorChallenge,
 } from "../../api/hooks";
-import type { CashOutView } from "../../api/types";
+import type { CashOutView, Sep12Field } from "../../api/types";
 import { PageMasthead } from "../../components/PageMasthead";
 import { SignInPanel } from "../../components/SignInPanel";
 import { formatMoney, parseDecimalToSmallestUnit } from "../../lib/money";
+import { Sep12IdentityForm } from "../../lib/sep12Identity";
 import { formatSlotDay, formatSlotTime } from "../../lib/time";
 import { signXdr, type Session } from "../../wallet";
 import { runTxPipeline } from "../../lib/txPipeline";
@@ -56,10 +59,21 @@ function cashOutErrorMessage(error: unknown): string {
 }
 
 export function CashOutPage() {
+  const [signInError, setSignInError] = useState<string | undefined>(undefined);
   const { session, setSession, signOut } = useSession();
   const [amount, setAmount] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; alert?: boolean } | undefined>();
+  const { announce } = useAnnouncer();
+  useEffect(() => {
+    if (notice) announce(notice.text, notice.alert ? "assertive" : "polite");
+  }, [notice, announce]);
+  const [identity, setIdentity] = useState<{
+    fields: Sep12Field[];
+    existing: Record<string, unknown>;
+    amount: string;
+  } | undefined>();
+  const [identityBusy, setIdentityBusy] = useState(false);
 
   const balanceQuery = useCashOutBalance(session);
   const cashOutsQuery = useCashOuts(session);
@@ -71,7 +85,7 @@ export function CashOutPage() {
 
   const cashOuts: CashOutView[] = cashOutsQuery.data?.cashOuts ?? [];
   const pendingKey = cashOuts
-    .filter((cashOut: CashOutView) => cashOut.status === "sent" || cashOut.status === "waiting" || cashOut.status === "awaiting_signature")
+    .filter((cashOut: CashOutView) => cashOut.status === "sent" || cashOut.status === "waiting" || cashOut.status === "confirming")
     .map((cashOut: CashOutView) => cashOut.id)
     .join(",");
 
@@ -131,14 +145,15 @@ export function CashOutPage() {
     try {
       const authenticated = await ensureAnchorAuth(session);
       if (!authenticated) return;
-      let cashOutId = "";
+      const started = await startCashOut(smallest, session);
+      if ("needsIdentity" in started) {
+        setIdentity({ fields: started.fields, existing: started.existing, amount: smallest });
+        return;
+      }
+      const cashOutId = started.cashOutId;
       const result = await runTxPipeline({
         action: "cash out",
-        build: async () => {
-          const started = await startCashOut(smallest, session);
-          cashOutId = started.cashOutId;
-          return { unsignedXdr: started.unsignedXdr };
-        },
+        build: async () => ({ unsignedXdr: started.unsignedXdr }),
         sign: (unsignedXdr) => signXdr(unsignedXdr, session.walletAddress),
         submit: (signedXdr) => submitCashOut(cashOutId, signedXdr, session),
       });
@@ -160,49 +175,39 @@ export function CashOutPage() {
     }
   }
 
-  async function handleResume(cashOutId: string): Promise<void> {
-    if (!session || busy) return;
-    setBusy(true);
+  async function handleSubmitIdentity(fields: Record<string, string>): Promise<void> {
+    if (!session || identityBusy || !identity) return;
+    setIdentityBusy(true);
     setNotice(undefined);
     try {
-      const authenticated = await ensureAnchorAuth(session);
-      if (!authenticated) return;
-      let id = cashOutId;
+      const started = await submitCashOutIdentity(identity.amount, fields, session);
+      if ("needsIdentity" in started) {
+        setIdentity({ fields: started.fields, existing: started.existing, amount: identity.amount });
+        return;
+      }
+      setIdentity(undefined);
+      const cashOutId = started.cashOutId;
       const result = await runTxPipeline({
-        action: "resume cash out",
-        build: async () => {
-          const resumed = await resumeCashOut(cashOutId, session);
-          id = resumed.cashOutId;
-          return { unsignedXdr: resumed.unsignedXdr };
-        },
+        action: "cash out",
+        build: async () => ({ unsignedXdr: started.unsignedXdr }),
         sign: (unsignedXdr) => signXdr(unsignedXdr, session.walletAddress),
-        submit: (signedXdr) => submitCashOut(id, signedXdr, session),
+        submit: (signedXdr) => submitCashOut(cashOutId, signedXdr, session),
       });
       if (result.status === "done") {
         setNotice({ text: "Sent. Waiting for the bank to finish your payout.", alert: false });
+        setAmount("");
+        await Promise.all([cashOutsQuery.refetch(), balanceQuery.refetch()]);
+        if (result.submitResult?.status === "paid_out") {
+          setNotice({ text: "Paid out.", alert: false });
+        }
       } else {
         setNotice({ text: result.failure.message, alert: true });
+        await cashOutsQuery.refetch();
       }
-      await Promise.all([cashOutsQuery.refetch(), balanceQuery.refetch()]);
     } catch (error) {
       setNotice({ text: cashOutErrorMessage(error), alert: true });
     } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleCancel(cashOutId: string): Promise<void> {
-    if (!session || busy) return;
-    setBusy(true);
-    setNotice(undefined);
-    try {
-      await cancelCashOut(cashOutId, session);
-      setNotice({ text: "Cancelled. The reserved amount is available again.", alert: false });
-      await Promise.all([cashOutsQuery.refetch(), balanceQuery.refetch()]);
-    } catch (error) {
-      setNotice({ text: cashOutErrorMessage(error), alert: true });
-    } finally {
-      setBusy(false);
+      setIdentityBusy(false);
     }
   }
 
@@ -283,25 +288,36 @@ export function CashOutPage() {
                   {limits.max ? ` up to ${limits.max}` : ""} {limits.currency ?? "TRY"} at a time.
                 </p>
               )}
-              <label className="field">
-                <span>Amount in USDC</span>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={amount}
-                  placeholder="e.g. 25"
-                  onChange={(event) => setAmount(event.target.value)}
-                  disabled={busy}
+              {identity ? (
+                <Sep12IdentityForm
+                  fields={identity.fields}
+                  existing={identity.existing ?? {}}
+                  disabled={identityBusy}
+                  onSave={handleSubmitIdentity}
                 />
-              </label>
-              <button type="button" className="button-primary" onClick={() => void handleStart()} disabled={busy}>
-                {busy ? "Sending…" : "Cash out to your bank"}
-              </button>
+              ) : (
+                <>
+                  <label className="field">
+                    <span>Amount in USDC</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={amount}
+                      placeholder="e.g. 25"
+                      onChange={(event) => setAmount(event.target.value)}
+                      disabled={busy}
+                    />
+                  </label>
+                  <button type="button" className="button-primary" onClick={() => void handleStart()} disabled={busy}>
+                    {busy ? "Sending…" : "Cash out to your bank"}
+                  </button>
+                </>
+              )}
             </>
           )}
 
           {notice && (
-            <p className={`banner${notice.alert ? " banner--alert" : ""}`} role="status" aria-live="polite">
+            <p className={`banner${notice.alert ? " banner--alert" : ""}`} data-notice={notice.alert ? "alert" : "status"}>
               {notice.text}
             </p>
           )}
