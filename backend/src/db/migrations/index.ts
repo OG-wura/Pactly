@@ -38,6 +38,7 @@ import { migration as bookingSeriesMigration } from "./0012_booking_series.js";
 import { migration as waitlistPurgeFieldEncryptionMigration } from "./0013_waitlist_purge_field_encryption.js";
 import { migration as unallocatedAnchorFundsMigration, UNALLOCATED_FUNDS_INDEXES, ensureUnallocatedFundsIndexes } from "./0014_unallocated_anchor_funds.js";
 import { migration as firmQuoteMigration } from "./0015_firm_quote.js";
+import { migration as resumableCashOutsMigration } from "./0016_resumable_cash_outs.js";
 
 export interface Migration {
   /** Monotonically increasing version number. Applied in ascending order. */
@@ -72,6 +73,7 @@ export const MIGRATIONS: readonly Migration[] = [
   waitlistPurgeFieldEncryptionMigration,
   unallocatedAnchorFundsMigration,
   firmQuoteMigration,
+  resumableCashOutsMigration,
 ];
 export const LATEST = MIGRATIONS[MIGRATIONS.length - 1]!.version;
 

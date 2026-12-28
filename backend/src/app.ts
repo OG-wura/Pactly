@@ -308,15 +308,20 @@ import type { AnchorFetchLike } from "./anchor/http.js";
 import type { UsdcTrustlineDeps } from "./anchor/trustline.js";
 import { getUnallocatedFunds } from "./services/unallocatedFunds.js";
 import {
+  AnchorInstructionsMismatchError,
+  CashOutExpiredError,
   CashOutNotFoundError,
+  CashOutStateError,
   InsufficientBalanceError,
   beginCashOutAnchorAuth,
+  cancelCashOut,
   completeCashOutAnchorAuth,
   InvalidCashOutAmountError,
   getCashOut,
   getCashOutBalance,
   listCashOuts,
   pollCashOut,
+  resumeCashOut,
   reconcileCashOutPayment,
   startCashOut,
   submitCashOut,
@@ -3485,6 +3490,15 @@ app.get("/bookings/:id/ics", requireAuth, async (c) => {
     if (error instanceof InsufficientBalanceError) {
       return c.json({ code: "INSUFFICIENT_BALANCE", message: error.message }, 409);
     }
+    if (error instanceof CashOutStateError) {
+      return c.json({ code: "CASH_OUT_STATE", message: error.message }, 409);
+    }
+    if (error instanceof CashOutExpiredError) {
+      return c.json({ code: "CASH_OUT_EXPIRED", message: error.message }, 409);
+    }
+    if (error instanceof AnchorInstructionsMismatchError) {
+      return c.json({ code: "ANCHOR_INSTRUCTIONS_MISMATCH", message: error.message }, 409);
+    }
     if (error instanceof AnchorAuthRequiredError) {
       return c.json({ code: "ANCHOR_AUTH_REQUIRED", message: "Sign in with the anchor to continue." }, 401);
     }
@@ -3642,6 +3656,34 @@ app.get("/bookings/:id/ics", requireAuth, async (c) => {
     }
     try {
       return c.json(await submitCashOut(db, c.get("walletAddress"), id, signedXdr, resolvedCashOutDeps));
+    } catch (error) {
+      const mapped = cashOutErrorResponse(error, c);
+      if (mapped) return mapped;
+      throw error;
+    }
+  });
+
+  app.post("/me/provider/cash-out/:id/resume", requireAuth, idempotency, async (c) => {
+    const id = c.req.param("id");
+    if (!id) {
+      return c.json({ code: "invalid_request", message: "cash-out id is required." }, 400);
+    }
+    try {
+      return c.json(await resumeCashOut(db, c.get("walletAddress"), id, resolvedCashOutDeps));
+    } catch (error) {
+      const mapped = cashOutErrorResponse(error, c);
+      if (mapped) return mapped;
+      throw error;
+    }
+  });
+
+  app.post("/me/provider/cash-out/:id/cancel", requireAuth, idempotency, async (c) => {
+    const id = c.req.param("id");
+    if (!id) {
+      return c.json({ code: "invalid_request", message: "cash-out id is required." }, 400);
+    }
+    try {
+      return c.json(await cancelCashOut(db, c.get("walletAddress"), id, resolvedCashOutDeps));
     } catch (error) {
       const mapped = cashOutErrorResponse(error, c);
       if (mapped) return mapped;

@@ -10,7 +10,7 @@
  * Plain words only at this boundary (`statusLabel`); SEP vocabulary and raw
  * anchor bodies never reach the panel.
  */
-import { Horizon, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
+import { Horizon, TransactionBuilder, rpc, type Transaction } from "@stellar/stellar-sdk";
 
 import { clockFromMsFn, systemClock, type Clock } from "../clock.js";
 import { config } from "../config.js";
@@ -29,14 +29,18 @@ import {
 } from "../anchor/sep12.js";
 import { fetchIndicativePrice } from "../anchor/sep38.js";
 import { fetchSep6WithdrawLimits, openSep6Withdraw } from "../anchor/sep6-withdraw.js";
-import { fetchSep6Transaction } from "../anchor/sep6-deposit.js";
+import { fetchSep6Transaction, type Sep6Transaction } from "../anchor/sep6-deposit.js";
 import { resolveUsdcAsset, type ResolveUsdcAssetOptions, type UsdcAsset } from "../anchor/usdc.js";
 import { appendAuditEntrySync, auditedTransaction } from "../db/auditLog.js";
-import type { Db } from "../db/client.js";
+import type { Db, DbOrTx } from "../db/client.js";
 import {
   getCashOutById,
   getCashOutForProvider,
+  getCashOutForProviderSync,
+  getOpenCashOutForProvider,
+  getOpenCashOutForProviderSync,
   insertCashOutSync,
+  listReservingCashOutsForProvider,
   listCashOutsForProvider,
   listUnconfirmedCashOutsForProvider,
   markCashOutSentSync,
@@ -90,13 +94,40 @@ export class InvalidCashOutAmountError extends Error {
   }
 }
 
+/** Issue #256: the requested action is not allowed for this cash-out's
+ * current state (e.g. cancelling one that was already sent). */
+export class CashOutStateError extends Error {
+  constructor(message = "This cash-out can't do that right now.") {
+    super(message);
+    this.name = "CashOutStateError";
+  }
+}
+
+/** Issue #256: the payment envelope expired and needs a resume. */
+export class CashOutExpiredError extends Error {
+  constructor(message = "This payment request has expired. Resume the cash-out to get a new one.") {
+    super(message);
+    this.name = "CashOutExpiredError";
+  }
+}
+
+/** Issue #256: the anchor's transfer instructions changed, so a resumed
+ * envelope is refused rather than paying a different destination or memo. */
+export class AnchorInstructionsMismatchError extends Error {
+  constructor(message = "The bank's transfer instructions changed. Cancel this cash-out and start a new one.") {
+    super(message);
+    this.name = "AnchorInstructionsMismatchError";
+  }
+}
+
 export type CashOutStatusLabel =
   | "Waiting for your signature"
   | "Waiting for your transfer"
   | "Confirming payment"
   | "Sent"
   | "Paid out"
-  | "Not sent";
+  | "Not sent"
+  | "Expired";
 
 const STATUS_LABELS: Record<CashOutState, CashOutStatusLabel> = {
   awaiting_signature: "Waiting for your transfer",
@@ -105,6 +136,7 @@ const STATUS_LABELS: Record<CashOutState, CashOutStatusLabel> = {
   sent: "Sent",
   paid_out: "Paid out",
   failed: "Not sent",
+  expired: "Expired",
 };
 
 export interface CashOutLimitsView {
@@ -114,8 +146,11 @@ export interface CashOutLimitsView {
 }
 
 export interface CashOutBalanceView {
-  /** Integer string, USDC smallest units (AD-7) -- `"0"` without a trustline. */
+  /** Integer string, USDC smallest units (AD-7) -- available after
+   * subtracting open cash-out reservations; `"0"` without a trustline. */
   balance: string;
+  /** Issue #256: total reserved by cash-outs not yet sent. */
+  reserved: string;
   asset: string;
   hasTrustline: boolean;
   limits?: CashOutLimitsView;
@@ -138,6 +173,14 @@ export interface CashOutView {
   /** Anchor unreachable on the last poll: show the last known status. */
   stale?: boolean;
   needsReauth?: boolean;
+  /** Issue #256: amount this row still reserves, while it is not sent. */
+  reservedAmount?: string;
+  /** Issue #256: UTC epoch seconds when the built envelope expires. */
+  paymentExpiresAt?: number;
+  /** Issue #256: the panel can offer a resume when the envelope expired. */
+  canResume: boolean;
+  /** Issue #256: the panel can offer cancel until the transfer is sent. */
+  canCancel: boolean;
 }
 
 export interface CashOutDeps extends GetOrRefreshAnchorJwtDeps {
@@ -211,6 +254,72 @@ function authDeps(deps: CashOutDeps): GetOrRefreshAnchorJwtDeps {
   };
 }
 
+/** Issue #256: still waiting for the provider's transfer -- the only rows
+ * that reserve balance and can be resumed or cancelled. */
+function isOpenUnsent(row: CashOutRow): boolean {
+  return (row.status === "awaiting_signature" || row.status === "waiting") && !row.paymentTxHash && row.sentAt === null;
+}
+
+/** A relayed transfer the ledger has not confirmed yet: the #249 gate in
+ * `releaseStaleCashOutEnvelopes` decides what a new start may do. */
+function awaitsLedgerConfirmation(row: CashOutRow): boolean {
+  return isOpenUnsent(row) && row.paymentBuiltHash !== null && row.paymentSubmittedAt !== null;
+}
+
+function isEnded(row: CashOutRow): boolean {
+  return row.status === "failed" || row.status === "expired";
+}
+
+function normalizeMemoType(type: string): "id" | "text" {
+  return type.trim().toLowerCase() === "text" ? "text" : "id";
+}
+
+function reservationOf(row: CashOutRow): bigint {
+  // Rows from before issue #256 have no reservation column: an open one
+  // reserves its full amount.
+  const raw = row.reservedAmount ?? row.amount;
+  return /^\d+$/.test(raw) ? BigInt(raw) : 0n;
+}
+
+async function reservedForProvider(db: Db, providerWalletAddress: string): Promise<bigint> {
+  const rows = await listReservingCashOutsForProvider(db, providerWalletAddress);
+  return rows.filter(isOpenUnsent).reduce((sum, row) => sum + reservationOf(row), 0n);
+}
+
+/** Issue #256: the rebuilt envelope must pay the stored anchor instructions. */
+export function verifyCashOutEnvelopeInstructions(
+  unsignedXdr: string,
+  row: Pick<CashOutRow, "treasuryAccount" | "memo" | "memoType">,
+): boolean {
+  try {
+    const parsed = TransactionBuilder.fromXDR(unsignedXdr, config.stellarNetworkPassphrase) as Transaction;
+    if (parsed.operations.length !== 1) return false;
+    const op = parsed.operations[0];
+    if (!op || op.type !== "payment") return false;
+    if (op.destination !== row.treasuryAccount) return false;
+    if (!row.memo) return parsed.memo.type === "none";
+    if (parsed.memo.type !== normalizeMemoType(row.memoType)) return false;
+    return String(parsed.memo.value) === row.memo;
+  } catch {
+    return false;
+  }
+}
+
+function verifyAnchorTransactionInstructions(
+  tx: Pick<Sep6Transaction, "withdrawAccountId" | "withdrawMemo" | "withdrawMemoType">,
+  row: CashOutRow,
+): void {
+  if (tx.withdrawAccountId !== undefined && tx.withdrawAccountId !== row.treasuryAccount) {
+    throw new AnchorInstructionsMismatchError();
+  }
+  if (tx.withdrawMemo !== undefined && tx.withdrawMemo !== row.memo) {
+    throw new AnchorInstructionsMismatchError();
+  }
+  if (tx.withdrawMemoType !== undefined && normalizeMemoType(tx.withdrawMemoType) !== normalizeMemoType(row.memoType)) {
+    throw new AnchorInstructionsMismatchError();
+  }
+}
+
 function effectiveCashOutStatus(row: CashOutRow, nowSeconds: number): CashOutState {
   if (
     row.paymentTxHash === null
@@ -218,7 +327,7 @@ function effectiveCashOutStatus(row: CashOutRow, nowSeconds: number): CashOutSta
     && row.paymentSubmittedAt !== null
     && row.status !== "paid_out"
   ) {
-    if (row.status !== "failed") return "confirming";
+    if (!isEnded(row)) return "confirming";
     if (row.paymentBuiltExpiresAt !== null && nowSeconds < row.paymentBuiltExpiresAt) return "confirming";
   }
   return row.status as CashOutState;
@@ -227,6 +336,12 @@ function effectiveCashOutStatus(row: CashOutRow, nowSeconds: number): CashOutSta
 function toView(row: CashOutRow, extras: { stale?: boolean; now?: number } = {}): CashOutView {
   const nowSeconds = extras.now ?? systemClock.nowSeconds();
   const status = effectiveCashOutStatus(row, nowSeconds);
+  const open = isOpenUnsent(row);
+  const envelopeLive =
+    row.paymentBuiltHash !== null &&
+    row.paymentBuiltXdr !== null &&
+    row.paymentBuiltExpiresAt !== null &&
+    nowSeconds < row.paymentBuiltExpiresAt;
   return {
     id: row.id,
     status,
@@ -240,6 +355,10 @@ function toView(row: CashOutRow, extras: { stale?: boolean; now?: number } = {})
     reason: row.reason ?? undefined,
     stale: extras.stale,
     needsReauth: row.needsReauth === 1 ? true : undefined,
+    reservedAmount: open ? (row.reservedAmount ?? row.amount) : undefined,
+    paymentExpiresAt: open ? (row.paymentBuiltExpiresAt ?? undefined) : undefined,
+    canResume: open && !envelopeLive,
+    canCancel: open && status !== "confirming",
   };
 }
 
@@ -254,8 +373,13 @@ function mapAnchorStatus(row: CashOutRow, anchorStatus: string): CashOutState {
   switch (anchorStatus) {
     case "completed":
       return "paid_out";
-    case "error":
     case "expired":
+      // Issue #256: an anchor transaction that expired before any transfer
+      // was relayed is expired, not failed. A relayed transfer keeps the
+      // #249 path so the ledger lookup still decides.
+      if (!row.paymentTxHash && row.paymentSubmittedAt === null) return "expired";
+      return row.paymentTxHash ? "sent" : "failed";
+    case "error":
     case "no_market":
     case "too_small":
     case "too_large":
@@ -266,7 +390,8 @@ function mapAnchorStatus(row: CashOutRow, anchorStatus: string): CashOutState {
     default:
       // Any state past the transfer's start means the payment was relayed;
       // before that, the row's own signature/transfer state still stands.
-      return row.paymentTxHash ? "sent" : "waiting";
+      if (row.paymentTxHash) return "sent";
+      return row.status === "awaiting_signature" ? "awaiting_signature" : "waiting";
   }
 }
 
@@ -297,8 +422,10 @@ export async function getCashOutBalance(
   const readBalance = deps.readBalance ?? defaultReadBalance;
   const { balance, hasTrustline } = await readBalance(walletAddress, usdc.code, usdc.issuer);
   const provider = await getProviderProfileByWallet(db, walletAddress);
+  const reserved = await reservedForProvider(db, walletAddress);
+  const walletUnits = /^\d+$/.test(balance) ? BigInt(balance) : 0n;
   const available = provider
-    ? balance
+    ? (walletUnits > reserved ? walletUnits - reserved : 0n).toString()
     : (await getUnallocatedFunds(db, walletAddress, {
         fetchImpl: deps.fetchImpl,
         readBalance,
@@ -306,6 +433,7 @@ export async function getCashOutBalance(
       })).unallocated;
   return {
     balance: available,
+    reserved: reserved.toString(),
     asset: usdc.code,
     hasTrustline,
     limits: await limitsView(deps.fetchImpl),
@@ -339,6 +467,270 @@ export type StartCashOutResultOrIdentity =
   | StartCashOutResult
   | { needsIdentity: true; fields: Sep12Field[]; existing: Record<string, unknown> };
 
+function appendOrphanAnchorAudit(tx: DbOrTx, walletAddress: string, anchorTransactionId: string, amount: string, asset: string): void {
+  // The anchor transaction was opened but is not attached to a row. Record
+  // it so it is never an unrecorded orphan.
+  appendAuditEntrySync(tx, {
+    actorWallet: walletAddress,
+    role: "provider",
+    action: "cash-out.orphaned",
+    target: { type: "cash-out", id: anchorTransactionId },
+    detail: { amount, asset, reasonCode: "anchor-orphan" },
+  });
+}
+
+function recordOrphanAnchorTransaction(db: Db, walletAddress: string, anchorTransactionId: string, amount: string, asset: string): void {
+  try {
+    auditedTransaction(db, (tx) => appendOrphanAnchorAudit(tx, walletAddress, anchorTransactionId, amount, asset));
+  } catch (error) {
+    console.error(
+      `[cash-out] could not record orphan anchor transaction ${anchorTransactionId}: ` +
+        `${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+/** Issue #256: a provider has at most one cash-out that is not final. A
+ * second start hands back the open one (rebuilding its envelope when that
+ * is safe) instead of opening another anchor transaction. */
+async function existingOpenStartResult(
+  db: Db,
+  walletAddress: string,
+  row: CashOutRow,
+  deps: CashOutDeps,
+): Promise<StartCashOutResult> {
+  if (isOpenUnsent(row)) {
+    return resumeCashOut(db, walletAddress, row.id, deps);
+  }
+  throw new CashOutStateError("A cash-out is already on its way to the bank. Wait for it to finish before starting another.");
+}
+
+/** Issue #256 with #249: what the ledger says about the built transfer.
+ * `landed` has already been recorded as sent; `in-flight` could still be
+ * included; `gone` can never land (failed on chain, or past its time
+ * bounds and not found), so the envelope may be replaced or dropped. An
+ * unreachable network refuses the action rather than guessing. */
+async function builtTransferState(
+  db: Db,
+  row: CashOutRow,
+  nowSeconds: number,
+  deps: CashOutDeps,
+): Promise<"none" | "untouched" | "landed" | "in-flight" | "gone"> {
+  if (!row.paymentBuiltHash) return "none";
+  const unexpired = row.paymentBuiltExpiresAt !== null && nowSeconds < row.paymentBuiltExpiresAt;
+  let response: rpc.Api.GetTransactionResponse;
+  try {
+    response = await lookupPaymentTransaction(row.paymentBuiltHash, {
+      ...(deps.getTransaction ? { getTransaction: deps.getTransaction } : {}),
+    });
+  } catch (error) {
+    throw new PaymentUnavailableError(
+      `Could not check the cash-out transfer on the network: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (response.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+    await reconcileCashOutPayment(db, row.id, {
+      now: nowSeconds,
+      fetchImpl: deps.fetchImpl,
+      getTransaction: async () => response,
+      ...(deps.resolveUsdcAsset ? { resolveUsdcAsset: deps.resolveUsdcAsset } : {}),
+    });
+    return "landed";
+  }
+  if (response.status === rpc.Api.GetTransactionStatus.FAILED) return "gone";
+  if (!unexpired) return "gone";
+  return row.paymentSubmittedAt === null ? "untouched" : "in-flight";
+}
+
+/** Issue #256: rebuilds an expired envelope for the same open anchor
+ * transaction. The stored built hash is looked up on the ledger first
+ * (#249), so a transfer that landed is recorded as sent and never built a
+ * second time. */
+export async function resumeCashOut(
+  db: Db,
+  walletAddress: string,
+  id: string,
+  deps: CashOutDeps = {},
+): Promise<StartCashOutResult> {
+  await requireProvider(db, walletAddress);
+  const row = await getCashOutForProvider(db, id, walletAddress);
+  if (!row) {
+    throw new CashOutNotFoundError();
+  }
+  if (row.paymentTxHash || row.status === "sent") {
+    throw new CashOutStateError("This cash-out has already been sent.");
+  }
+  if (!isOpenUnsent(row)) {
+    throw new CashOutStateError("This cash-out has already ended. Start a new one.");
+  }
+
+  const clock = resolveCashOutClock(deps);
+  const nowSeconds = clock.nowSeconds();
+  const transfer = await builtTransferState(db, row, nowSeconds, deps);
+  if (transfer === "landed") {
+    throw new CashOutStateError("This cash-out has already been sent.");
+  }
+  if (transfer === "in-flight") {
+    throw new PaymentConfirmingError("This cash-out transfer could still confirm on the network. Wait a few moments, then try again.");
+  }
+  if (transfer === "untouched" && row.paymentBuiltXdr) {
+    return { cashOutId: row.id, unsignedXdr: row.paymentBuiltXdr };
+  }
+  if (transfer === "untouched") {
+    // A live envelope from before the envelope was stored: it cannot be
+    // handed back, and a second one must not exist beside it.
+    throw new PaymentConfirmingError("This cash-out's payment request is still valid. Wait a few minutes, then try again.");
+  }
+
+  const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
+  const anchorTx = await fetchSep6Transaction(row.anchorTransactionId, token, { fetchImpl: deps.fetchImpl });
+  const mapped = mapAnchorStatus(row, anchorTx.status);
+  if (mapped === "paid_out" || mapped === "failed" || mapped === "expired") {
+    auditedTransaction(db, (tx) => {
+      const current = getCashOutForProviderSync(tx, id, walletAddress);
+      if (!current || !isOpenUnsent(current) || current.paymentBuiltHash !== row.paymentBuiltHash) return;
+      releaseCashOutBuiltHashSync(tx, id, {
+        updatedAt: nowSeconds,
+        status: mapped,
+        reason:
+          mapped === "failed"
+            ? (anchorTx.message ?? "The payout did not go through.")
+            : mapped === "expired"
+              ? (anchorTx.message ?? "The bank transfer expired.")
+              : null,
+      });
+      updateCashOutSync(tx, id, { anchorStatus: anchorTx.status, reservedAmount: null, updatedAt: nowSeconds });
+      appendAuditEntrySync(tx, {
+        actorWallet: null,
+        role: "system",
+        action: `cash-out.${mapped}`,
+        target: { type: "cash-out", id },
+        detail: { amount: row.amount },
+      });
+    });
+    if (mapped === "expired") {
+      throw new CashOutExpiredError("The bank transfer expired. Start a new cash-out.");
+    }
+    throw new CashOutStateError("This cash-out can no longer be resumed.");
+  }
+  verifyAnchorTransactionInstructions(anchorTx, row);
+
+  const usdc = await (deps.resolveUsdcAsset ?? resolveUsdcAsset)({ fetchImpl: deps.fetchImpl });
+  const built = await buildBalancePaymentTransaction(
+    {
+      sourceAddress: row.providerWalletAddress,
+      destinationAddress: row.treasuryAccount,
+      assetCode: usdc.code,
+      assetIssuer: usdc.issuer,
+      amount: row.amount,
+      memo: row.memo ? { type: normalizeMemoType(row.memoType), value: row.memo } : undefined,
+    },
+    deps.buildPayment ?? {},
+  );
+  if (!verifyCashOutEnvelopeInstructions(built.unsignedXdr, row)) {
+    throw new AnchorInstructionsMismatchError();
+  }
+
+  // Read after the build, so the stored expiry is never earlier than the
+  // envelope's own time bounds.
+  const builtAt = clock.nowSeconds();
+  auditedTransaction(db, (tx) => {
+    const current = getCashOutForProviderSync(tx, id, walletAddress);
+    if (!current) throw new CashOutNotFoundError();
+    // Anything that touched the row since the ledger lookup (a submit, a
+    // cancel, another resume) invalidates this rebuild.
+    if (
+      !isOpenUnsent(current) ||
+      current.paymentBuiltHash !== row.paymentBuiltHash ||
+      current.paymentSubmittedAt !== row.paymentSubmittedAt
+    ) {
+      throw new CashOutStateError("This cash-out changed while it was being resumed. Try again.");
+    }
+    updateCashOutSync(tx, id, {
+      status: "awaiting_signature",
+      anchorStatus: anchorTx.status,
+      moreInfoUrl: anchorTx.moreInfoUrl ?? current.moreInfoUrl,
+      reservedAmount: current.reservedAmount ?? current.amount,
+      paymentBuiltHash: built.txHash,
+      paymentBuiltXdr: built.unsignedXdr,
+      paymentBuiltExpiresAt: builtAt + PAYMENT_TIMEOUT_SECONDS,
+      paymentSubmittedAt: null,
+      reconcileAttemptedAt: null,
+      updatedAt: builtAt,
+    });
+    appendAuditEntrySync(tx, {
+      actorWallet: walletAddress,
+      role: "provider",
+      action: "cash-out.resumed",
+      target: { type: "cash-out", id },
+      txHash: built.txHash,
+      detail: { amount: current.amount, asset: usdc.code },
+    });
+  });
+
+  return { cashOutId: id, unsignedXdr: built.unsignedXdr };
+}
+
+/** Issue #256: cancels a cash-out that has not been sent and releases its
+ * reservation. The built hash is looked up on the ledger first (#249): a
+ * transfer that landed is recorded as sent, and one that could still
+ * confirm is not cancelled. */
+export async function cancelCashOut(
+  db: Db,
+  walletAddress: string,
+  id: string,
+  deps: CashOutDeps = {},
+): Promise<CashOutView> {
+  await requireProvider(db, walletAddress);
+  const row = await getCashOutForProvider(db, id, walletAddress);
+  if (!row) {
+    throw new CashOutNotFoundError();
+  }
+  if (!isOpenUnsent(row)) {
+    throw new CashOutStateError("Only a cash-out that has not been sent can be cancelled.");
+  }
+  const nowSeconds = resolveCashOutClock(deps).nowSeconds();
+  const transfer = await builtTransferState(db, row, nowSeconds, deps);
+  if (transfer === "landed") {
+    throw new CashOutStateError("This cash-out has already been sent.");
+  }
+  if (transfer === "in-flight") {
+    throw new PaymentConfirmingError("This cash-out transfer could still confirm on the network. Wait a few moments, then try again.");
+  }
+  auditedTransaction(db, (tx) => {
+    const current = getCashOutForProviderSync(tx, id, walletAddress);
+    if (!current) throw new CashOutNotFoundError();
+    if (
+      !isOpenUnsent(current) ||
+      current.paymentBuiltHash !== row.paymentBuiltHash ||
+      current.paymentSubmittedAt !== row.paymentSubmittedAt
+    ) {
+      throw new CashOutStateError("Only a cash-out that has not been sent can be cancelled.");
+    }
+    updateCashOutSync(tx, id, {
+      status: "failed",
+      reason: "You cancelled this cash-out.",
+      reservedAmount: null,
+      paymentBuiltXdr: null,
+      // A never-relayed envelope that is still inside its time bounds keeps
+      // its hash: the provider holds a copy, so the reconciler must still be
+      // able to find it, and a new start waits until it has expired.
+      ...(transfer === "untouched" ? {} : { paymentBuiltHash: null, paymentBuiltExpiresAt: null, paymentSubmittedAt: null }),
+      cancelledAt: nowSeconds,
+      updatedAt: nowSeconds,
+    });
+    appendAuditEntrySync(tx, {
+      actorWallet: walletAddress,
+      role: "provider",
+      action: "cash-out.cancelled",
+      target: { type: "cash-out", id },
+      detail: { amount: current.amount },
+    });
+  });
+  const fresh = await getCashOutById(db, id);
+  return toView(fresh ?? row, { now: nowSeconds });
+}
+
 /** Issue #249: release cash-out envelopes whose time bounds have expired,
  * and refuse a new withdrawal while an earlier one could still confirm.
  * Runs before any anchor call so a provider cannot open a second transfer. */
@@ -352,7 +744,7 @@ async function releaseStaleCashOutEnvelopes(db: Db, walletAddress: string, nowSe
   for (const row of pending) {
     await releaseCashOutBuiltHashSync(db, row.id, {
       updatedAt: nowSeconds,
-      ...(row.status === "failed"
+      ...(isEnded(row)
         ? {}
         : { status: "failed" as const, reason: "The transfer expired before it was sent." }),
     });
@@ -393,7 +785,10 @@ async function startCashOutAfterIdentity(
   const usdc = await resolveUsdcAsset({ fetchImpl: deps.fetchImpl });
   const readBalance = deps.readBalance ?? defaultReadBalance;
   const wallet = await readBalance(walletAddress, usdc.code, usdc.issuer);
-  if (!wallet.hasTrustline || BigInt(wallet.balance) < BigInt(amount)) {
+  const reserved = await reservedForProvider(db, walletAddress);
+  const walletUnits = BigInt(wallet.balance);
+  const availableUnits = walletUnits > reserved ? walletUnits - reserved : 0n;
+  if (!wallet.hasTrustline || availableUnits < amountUnits) {
     throw new InsufficientBalanceError();
   }
   const provider = await getProviderProfileByWallet(db, walletAddress);
@@ -419,7 +814,9 @@ async function startCashOutAfterIdentity(
     { fetchImpl: deps.fetchImpl },
   );
 
-  const built = await buildBalancePaymentTransaction(
+  let built: Awaited<ReturnType<typeof buildBalancePaymentTransaction>>;
+  try {
+    built = await buildBalancePaymentTransaction(
     {
       sourceAddress: walletAddress,
       destinationAddress: opened.accountId,
@@ -429,10 +826,22 @@ async function startCashOutAfterIdentity(
       memo: opened.memo ? { type: opened.memoType === "text" ? "text" : "id", value: opened.memo } : undefined,
     },
     deps.buildPayment ?? {},
-  );
+    );
+  } catch (error) {
+    recordOrphanAnchorTransaction(db, walletAddress, opened.id, amount, usdc.code);
+    throw error;
+  }
 
   const id = crypto.randomUUID();
-  auditedTransaction(db, (tx) => {
+  // Issue #256: the one-open-cash-out check, the reservation and the insert
+  // share one immediate transaction. A start that lost the race records the
+  // anchor transaction it opened and returns the winner.
+  const concurrent = auditedTransaction(db, (tx) => {
+    const existing = getOpenCashOutForProviderSync(tx, walletAddress);
+    if (existing) {
+      appendOrphanAnchorAudit(tx, walletAddress, opened.id, amount, usdc.code);
+      return existing;
+    }
     insertCashOutSync(tx, {
       id,
       providerWalletAddress: walletAddress,
@@ -447,7 +856,9 @@ async function startCashOutAfterIdentity(
       status: "awaiting_signature",
       moreInfoUrl: opened.moreInfoUrl,
       paymentBuiltHash: built.txHash,
+      paymentBuiltXdr: built.unsignedXdr,
       paymentBuiltExpiresAt: nowSeconds + PAYMENT_TIMEOUT_SECONDS,
+      reservedAmount: amount,
       createdAt: nowSeconds,
       updatedAt: nowSeconds,
     });
@@ -469,7 +880,11 @@ async function startCashOutAfterIdentity(
       txHash: built.txHash,
       detail: { amount, asset: usdc.code },
     });
+    return undefined;
   });
+  if (concurrent) {
+    return existingOpenStartResult(db, walletAddress, concurrent, deps);
+  }
 
   return { cashOutId: id, unsignedXdr: built.unsignedXdr };
 }
@@ -491,6 +906,10 @@ export async function startCashOut(
 
   const clock = resolveCashOutClock(deps);
   const nowSeconds = clock.nowSeconds();
+  const open = await getOpenCashOutForProvider(db, walletAddress);
+  if (open && !awaitsLedgerConfirmation(open)) {
+    return existingOpenStartResult(db, walletAddress, open, deps);
+  }
   await releaseStaleCashOutEnvelopes(db, walletAddress, nowSeconds);
   const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
 
@@ -532,6 +951,10 @@ export async function submitCashOutIdentity(
 
   const clock = resolveCashOutClock(deps);
   const nowSeconds = clock.nowSeconds();
+  const open = await getOpenCashOutForProvider(db, walletAddress);
+  if (open && !awaitsLedgerConfirmation(open)) {
+    return existingOpenStartResult(db, walletAddress, open, deps);
+  }
   await releaseStaleCashOutEnvelopes(db, walletAddress, nowSeconds);
   const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
   await submitCustomerFields({ token, account: walletAddress, fields }, { fetchImpl: deps.fetchImpl });
@@ -563,6 +986,9 @@ export async function submitCashOut(
   if (!row) {
     throw new CashOutNotFoundError();
   }
+  if (isEnded(row)) {
+    throw new CashOutStateError("This cash-out has ended. Start a new one.");
+  }
   if (!row.paymentBuiltHash) {
     throw new XdrMismatchError();
   }
@@ -579,6 +1005,9 @@ export async function submitCashOut(
 
   const clock = resolveCashOutClock(deps);
   const nowSeconds = clock.nowSeconds();
+  if (row.paymentSubmittedAt === null && row.paymentBuiltExpiresAt !== null && nowSeconds >= row.paymentBuiltExpiresAt) {
+    throw new CashOutExpiredError();
+  }
   recordCashOutPaymentSubmittedSync(db, id, nowSeconds);
   let submitted: Awaited<ReturnType<typeof submitBalancePaymentTransaction>>;
   try {
@@ -649,9 +1078,12 @@ export async function reconcileCashOutPayment(
   if (response.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
     if (row.paymentBuiltExpiresAt === null || now >= row.paymentBuiltExpiresAt) {
       auditedTransaction(db, (tx) => {
+        // Issue #256: an envelope that was never relayed leaves its row
+        // open, so the provider can resume it for the same anchor
+        // transaction; a relayed one that never landed fails as before.
         releaseCashOutBuiltHashSync(tx, id, {
           updatedAt: now,
-          ...(row.status === "failed"
+          ...(isEnded(row) || row.paymentSubmittedAt === null
             ? {}
             : { status: "failed" as const, reason: "The transfer wasn't found on the network before it expired." }),
         });
@@ -729,11 +1161,16 @@ export async function pollCashOut(
       updateCashOutSync(dbTx, id, {
         anchorStatus: tx.status,
         status,
-        reason: status === "failed" ? (tx.message ?? "The payout did not go through.") : null,
+        reason:
+          status === "failed"
+            ? (tx.message ?? "The payout did not go through.")
+            : status === "expired"
+              ? (tx.message ?? "The bank transfer expired.")
+              : null,
         moreInfoUrl: tx.moreInfoUrl ?? row.moreInfoUrl,
         updatedAt: nowSeconds,
       });
-      if (status !== row.status && (status === "paid_out" || status === "failed")) {
+      if (status !== row.status && (status === "paid_out" || status === "failed" || status === "expired")) {
         appendAuditEntrySync(dbTx, {
           actorWallet: null,
           role: "system",

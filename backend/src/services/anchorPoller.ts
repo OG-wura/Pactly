@@ -182,19 +182,32 @@ async function applyDepositStatus(
 async function applyCashOutStatus(db: Db, row: CashOutRow, anchorStatus: string, nowSeconds: number, message?: string): Promise<void> {
   let status = row.status;
   if (anchorStatus === "completed") status = "paid_out";
+  // Issue #256: an anchor transaction that expired before any transfer was
+  // relayed is expired. A relayed transfer keeps the #249 path below, and
+  // the built hash stays on the row either way so the payment reconciler
+  // can still find a transfer that landed.
+  else if (anchorStatus === "expired" && !row.paymentTxHash && row.paymentSubmittedAt === null) status = "expired";
   else if (releaseReason(anchorStatus)) status = row.paymentTxHash ? "sent" : "failed";
-  else status = row.paymentTxHash ? "sent" : "waiting";
+  else if (row.paymentTxHash) status = "sent";
+  else status = row.status === "awaiting_signature" ? "awaiting_signature" : "waiting";
+  const isTerminal = status === "paid_out" || status === "failed" || status === "expired";
 
   // Same write and audit entry as the cash-out view's own refresh.
   auditedTransaction(db, (tx) => {
     updateCashOutSync(tx, row.id, {
       anchorStatus,
       status,
-      reason: status === "failed" ? (message ?? "The payout did not go through.") : null,
+      reason:
+        status === "failed"
+          ? (message ?? "The payout did not go through.")
+          : status === "expired"
+            ? (message ?? "The bank transfer expired.")
+            : null,
       moreInfoUrl: row.moreInfoUrl,
+      ...(isTerminal ? { reservedAmount: null, paymentBuiltXdr: null } : {}),
       updatedAt: nowSeconds,
     });
-    if (status === "failed") {
+    if (status === "failed" || status === "expired") {
       insertFundLedgerSync(tx, {
         walletAddress: row.providerWalletAddress,
         kind: "withdrawal-failed",
@@ -204,11 +217,16 @@ async function applyCashOutStatus(db: Db, row: CashOutRow, anchorStatus: string,
         createdAt: nowSeconds,
       });
     }
-    if (status !== row.status && (status === "paid_out" || status === "failed")) {
+    if (status !== row.status && isTerminal) {
       appendAuditEntrySync(tx, {
         actorWallet: null,
         role: "system",
-        action: `cash-out.${status}`,
+        action:
+          status === "paid_out"
+            ? "cash-out.paid_out"
+            : status === "expired"
+              ? "cash-out.expired"
+              : "cash-out.failed",
         target: { type: "cash-out", id: row.id },
         txHash: row.paymentTxHash ?? undefined,
         detail: { amount: row.amount },

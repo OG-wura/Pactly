@@ -808,7 +808,7 @@ export const shopEmbedOrigins = sqliteTable(
  * own plain-language state (see `services/cashOut.ts`); `anchorStatus`
  * keeps the anchor's raw value for polling and support.
  */
-export const CASH_OUT_STATES = ["awaiting_signature", "confirming", "waiting", "sent", "paid_out", "failed"] as const;
+export const CASH_OUT_STATES = ["awaiting_signature", "confirming", "waiting", "sent", "paid_out", "failed", "expired"] as const;
 export type CashOutState = (typeof CASH_OUT_STATES)[number];
 
 export const cashOuts = sqliteTable("cash_outs", {
@@ -831,8 +831,19 @@ export const cashOuts = sqliteTable("cash_outs", {
   moreInfoUrl: text("more_info_url"),
   /** Hash of the unsigned payment built for this cash-out (submit binding). */
   paymentBuiltHash: text("payment_built_hash"),
-  /** Issue #249: when the built transfer's own time bounds expire. */
+  /** Issue #256: the exact unsigned envelope returned to the provider, so a
+   * repeated start can hand back the same envelope instead of building a
+   * second one. Null for rows created before this change. */
+  paymentBuiltXdr: text("payment_built_xdr"),
+  /** Issue #256: UTC epoch seconds when the built envelope's time bounds
+   * pass. Past this, the row can be resumed with a fresh envelope for the
+   * same anchor transaction. Null for legacy rows (treated as expired). */
   paymentBuiltExpiresAt: integer("payment_built_expires_at"),
+  /** Issue #256: amount reserved against the provider's available balance
+   * while this cash-out is waiting for a signature/transfer. Null once it
+   * is sent, cancelled, failed, expired or paid out. Null on legacy open
+   * rows, which are treated as reserving their full amount. */
+  reservedAmount: text("reserved_amount"),
   /** Issue #249: when the signed transfer was relayed (views expose
    * `"confirming"` while it is set and the chain result is not yet known). */
   paymentSubmittedAt: integer("payment_submitted_at"),
@@ -845,6 +856,8 @@ export const cashOuts = sqliteTable("cash_outs", {
   updatedAt: integer("updated_at").notNull(),
   /** UTC epoch seconds -- set once the payment is confirmed on chain. */
   sentAt: integer("sent_at"),
+  /** UTC epoch seconds -- set once a provider cancels before sending. */
+  cancelledAt: integer("cancelled_at"),
   /** 1 when the stored anchor token expired and the provider must sign in again. */
   needsReauth: integer("needs_reauth").notNull().default(0),
 });
@@ -1814,6 +1827,7 @@ export const PERSISTED_TIMESTAMP_COLUMNS: readonly PersistedTimestampColumn[] = 
   { table: "cash_outs", column: "created_at", unit: "seconds" },
   { table: "cash_outs", column: "updated_at", unit: "seconds" },
   { table: "cash_outs", column: "sent_at", unit: "seconds" },
+  { table: "cash_outs", column: "cancelled_at", unit: "seconds" },
   { table: "fund_ledger", column: "created_at", unit: "seconds" },
   { table: "anchor_status_transitions", column: "created_at", unit: "seconds" },
   { table: "used_challenge_nonces", column: "expires_at", unit: "ms" },
