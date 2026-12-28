@@ -19,6 +19,7 @@ import {
   parseContractErrorCode,
   translateHostErrorMessage,
 } from "../src/chain/errors.js";
+import { CONTRACT_ERRORS as GENERATED_CONTRACT_ERRORS } from "../src/chain/generated/escrow-bindings.js";
 
 test("backend error catalogue exactly matches Rust variants and reserves SAC codes", () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -128,4 +129,11 @@ test("ChainContractError's message names the condition, never the bare numeric c
   assert.ok(error instanceof ChainContractError);
   assert.match(error.message, /InvalidState/);
   assert.doesNotMatch(error.message, /#6/);
+});
+
+test("backend error catalogue matches the generated contract bindings (issue #225)", () => {
+  assert.deepEqual(
+    [...CONTRACT_ERRORS.map(({ code, condition }) => ({ code, condition }))].sort((a, b) => a.code - b.code),
+    [...GENERATED_CONTRACT_ERRORS.map(({ name, value }) => ({ code: value, condition: name }))].sort((a, b) => a.code - b.code),
+  );
 });

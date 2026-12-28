@@ -15,6 +15,7 @@ import { Address, Keypair, nativeToScVal, type rpc } from "@stellar/stellar-sdk"
 
 import { decodeEvent, decodeEventResult, EVENT_NAMES, realFetchEvents } from "../src/chain/events.js";
 import { ChainConfigError } from "../src/chain/errors.js";
+import { CONTRACT_EVENT_TOPICS } from "../src/chain/generated/escrow-bindings.js";
 import { config } from "../src/config.js";
 
 function fakeEventResponse(options: {
@@ -215,5 +216,12 @@ test("realFetchEvents refuses before constructing the RPC server when ESCROW_CON
     assert.throws(() => realFetchEvents(), ChainConfigError);
   } finally {
     config.escrowContractId = original;
+  }
+});
+
+test("every event name the backend reads is one the generated contract bindings declare (issue #225)", () => {
+  const topics: readonly string[] = CONTRACT_EVENT_TOPICS;
+  for (const name of EVENT_NAMES) {
+    assert.ok(topics.includes(name), `contract spec declares no "${name}" event`);
   }
 });
