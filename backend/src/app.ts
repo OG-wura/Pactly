@@ -216,6 +216,10 @@ import {
 import { getProviderTrustlineStatus } from "./services/providerTrustline.js";
 import { resolveUsdcAsset, type ResolveUsdcAssetOptions, type UsdcAsset } from "./anchor/usdc.js";
 import {
+  InvalidLedgerQueryError,
+  listProviderLedger,
+} from "./services/providerLedger.js";
+import {
   BookingOutsideCancellationWindowError,
   InvalidCloseDateError,
   InvalidClosedDateError,
@@ -1708,6 +1712,29 @@ export function createApp(dependencies: AppDependencies): App {
     } catch (error) {
       if (error instanceof NotAProviderError) {
         return c.json({ code: "NOT_A_PROVIDER", message: error.message }, 404);
+      }
+      throw error;
+    }
+  });
+
+  /** Issue #355: the shop's earnings ledger, newest first, cursor paged.
+   * Optional `from`/`to` are inclusive epoch-second bounds. */
+  app.get("/me/provider/ledger", requirePactlyAuth, async (c) => {
+    try {
+      return c.json(
+        await listProviderLedger(db, c.get("walletAddress"), {
+          limit: c.req.query("limit"),
+          cursor: c.req.query("cursor"),
+          from: c.req.query("from"),
+          to: c.req.query("to"),
+        }),
+      );
+    } catch (error) {
+      if (error instanceof NotAProviderError) {
+        return c.json({ code: "NOT_A_PROVIDER", message: error.message }, 404);
+      }
+      if (error instanceof InvalidLedgerQueryError) {
+        return c.json({ code: "INVALID_QUERY", message: error.message }, 400);
       }
       throw error;
     }

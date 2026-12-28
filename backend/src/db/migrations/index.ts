@@ -39,6 +39,7 @@ import { migration as waitlistPurgeFieldEncryptionMigration } from "./0013_waitl
 import { migration as unallocatedAnchorFundsMigration, UNALLOCATED_FUNDS_INDEXES, ensureUnallocatedFundsIndexes } from "./0014_unallocated_anchor_funds.js";
 import { migration as firmQuoteMigration } from "./0015_firm_quote.js";
 import { migration as resumableCashOutsMigration } from "./0016_resumable_cash_outs.js";
+import { migration as providerLedgerMigration, PROVIDER_LEDGER_INDEXES, ensureProviderLedgerIndexes } from "./0017_provider_ledger.js";
 
 export interface Migration {
   /** Monotonically increasing version number. Applied in ascending order. */
@@ -74,6 +75,7 @@ export const MIGRATIONS: readonly Migration[] = [
   unallocatedAnchorFundsMigration,
   firmQuoteMigration,
   resumableCashOutsMigration,
+  providerLedgerMigration,
 ];
 export const LATEST = MIGRATIONS[MIGRATIONS.length - 1]!.version;
 
@@ -95,7 +97,7 @@ export { selfHealBaseline } from "./baseline.js";
 export { hasColumn, ensureIndexes } from "./baseline.js";
 
 /** Every index a fully migrated database carries. */
-export const INDEXES = [...BASELINE_INDEXES, ...STAFF_INDEXES, ...EMAIL_INDEXES, ...ANOMALY_INDEXES, ...UNALLOCATED_FUNDS_INDEXES];
+export const INDEXES = [...BASELINE_INDEXES, ...STAFF_INDEXES, ...EMAIL_INDEXES, ...ANOMALY_INDEXES, ...UNALLOCATED_FUNDS_INDEXES, ...PROVIDER_LEDGER_INDEXES];
 
 function ensureVersionTable(sqlite: Database): void {
   sqlite.exec(`CREATE TABLE IF NOT EXISTS ${SCHEMA_VERSION_TABLE} (version INTEGER NOT NULL)`);
@@ -177,6 +179,7 @@ export function runMigrations(sqlite: Database): void {
   ensureEmailIndexes(sqlite);
   ensureAnomalyIndexes(sqlite);
   ensureUnallocatedFundsIndexes(sqlite);
+  ensureProviderLedgerIndexes(sqlite);
 }
 
 export { getVersion, setVersion, runMigration, ensureVersionTable };

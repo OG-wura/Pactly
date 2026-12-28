@@ -95,6 +95,7 @@ import type { BookingRow } from "../../db/bookings.js";
 import { appendAuditEntrySync, auditedTransaction } from "../../db/auditLog.js";
 import type { Db, DbOrTx } from "../../db/client.js";
 import type { DisputeOutcome, EscrowState } from "../../db/schema.js";
+import { safeLedgerWriteSync, writeReconcilerLedgerEntrySync } from "../../services/providerLedger.js";
 import { recordReconcilerAnomalySync } from "../../db/reconcilerAnomalies.js";
 import { insertStreamEventSync } from "../../db/streamEvents.js";
 import { notifyStreamSubscribers } from "../../http/stream.js";
@@ -481,7 +482,16 @@ export async function processEscrowRow(
   // into a misleading "anomaly" outcome that looks like nothing happened.
   let outcome: ProcessEscrowRowOutcome;
   let anomalyReason: string | undefined;
-  let transition: { action: EscrowLifecycleAction; escrowState: EscrowState; amount: bigint } | undefined;
+  let transition:
+    | {
+        action: EscrowLifecycleAction;
+        escrowState: EscrowState;
+        amount: bigint;
+        outcome?: DisputeOutcome;
+        ledgerTxHash: string | null;
+        splitProviderAmount: string | null;
+      }
+    | undefined;
   try {
     const mismatch = checkEscrowMatchesBooking(booking, providerAddress, platformAddress, row);
     if (mismatch) {
@@ -523,7 +533,20 @@ export async function processEscrowRow(
               `balance ("${row.balance}") -- applying the recorded decision anyway`,
           );
         }
-        transition = { action: derivation.action, escrowState, amount };
+        transition = {
+          action: derivation.action,
+          escrowState,
+          amount,
+          outcome: derivation.outcome,
+          // Issue #355: what the ledger entry for this transition carries.
+          ledgerTxHash:
+            derivation.action === "resolved"
+              ? (recordedDecision?.txHash ?? null)
+              : derivation.action === "released"
+                ? (booking.escrowReleaseTxHash ?? null)
+                : null,
+          splitProviderAmount: recordedDecision?.providerAmount ?? null,
+        };
         outcome = "applied"; // provisional -- corrected below once the write itself runs
       }
     }
@@ -584,6 +607,22 @@ export async function processEscrowRow(
       // terminal state and week totals.
       if (wrote && toApply.escrowState === "released" && toApply.action !== "resolved") {
         recordVerifiedSessionCountedSync(tx, booking.id, booking.providerProfileId, nowSeconds);
+      }
+      // Issue #355: a release or a dispute decision appends one ledger entry
+      // in this same transaction, keyed by the source event so a replay of the
+      // same row (or a second reconciler) can never append a second one.
+      if (wrote) {
+        safeLedgerWriteSync(`booking ${booking.id} escrow.${toApply.action}`, () =>
+          writeReconcilerLedgerEntrySync(
+            tx,
+            booking,
+            toApply.action,
+            toApply.outcome,
+            toApply.ledgerTxHash,
+            nowSeconds,
+            toApply.splitProviderAmount,
+          ),
+        );
       }
       // Issue #247: a chain-confirmed dispute is where the opening and the
       // provider cancellation count are written -- never the submit call.

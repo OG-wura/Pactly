@@ -22,6 +22,12 @@ import {
   type DisputeReason,
   type EscrowState,
 } from "./schema.js";
+import {
+  recordBalancePaidCashLedgerSync,
+  recordBalancePaidPlatformLedgerSync,
+  recordInPersonBalanceCorrectionLedgerSync,
+  recordInPersonBalanceLedgerSync,
+} from "../services/providerLedger.js";
 
 /** `escrow_state` values the reconciler must never move a booking past --
  * once here, a booking is excluded from every future reconciliation poll
@@ -1227,6 +1233,9 @@ export function markBalancePaidPlatformSync(db: DbOrTx, id: string, txHash: stri
     .run();
   if (result.changes > 0) {
     publishStreamEventSync(db, id, "balance_state", { balanceState: "paid_platform" });
+    // Issue #355: the ledger entry commits with the state change, in the
+    // caller's transaction.
+    recordBalancePaidPlatformLedgerSync(db, id, txHash, systemClock.nowSeconds());
   }
   return result.changes > 0;
 }
@@ -1263,6 +1272,8 @@ export function markBalancePaidCashIfUnpaidSync(db: DbOrTx, id: string): boolean
     .run();
   if (result.changes > 0) {
     publishStreamEventSync(db, id, "balance_state", { balanceState: "paid_cash" });
+    // Issue #355: the ledger entry commits with the state change.
+    recordBalancePaidCashLedgerSync(db, id, systemClock.nowSeconds());
   }
   return result.changes > 0;
 }
@@ -1986,11 +1997,19 @@ export async function updateIntakeAnswersWhileHold(db: Db, bookingId: string, in
  * recorded figure goes through {@link correctInPersonBalanceOnce}, which
  * keeps the old one. */
 export async function recordInPersonBalance(db: Db, bookingId: string, amount: string): Promise<boolean> {
-  const result = await db
-    .update(bookings)
-    .set({ inPersonBalanceAmount: amount })
-    .where(and(eq(bookings.id, bookingId), isNull(bookings.inPersonBalanceAmount)));
-  return result.changes > 0;
+  // Issue #355: recording the first in-person figure and its ledger entry
+  // commit together. The entry carries the recorded figure as paid in cash.
+  return db.transaction((tx) => {
+    const result = tx
+      .update(bookings)
+      .set({ inPersonBalanceAmount: amount })
+      .where(and(eq(bookings.id, bookingId), isNull(bookings.inPersonBalanceAmount)))
+      .run();
+    if (result.changes > 0) {
+      recordInPersonBalanceLedgerSync(tx, bookingId, systemClock.nowSeconds());
+    }
+    return result.changes > 0;
+  });
 }
 
 /** Issue #149: the shop's one correction. In a single conditioned write it
@@ -2016,6 +2035,11 @@ export function correctInPersonBalanceOnceSync(db: DbOrTx, bookingId: string, am
       ),
     )
     .run();
+  if (result.changes > 0) {
+    // Issue #355: the original figure stays on the ledger and the correction
+    // is a second entry carrying only the delta, in the same transaction.
+    recordInPersonBalanceCorrectionLedgerSync(db, bookingId, now);
+  }
   return result.changes > 0;
 }
 

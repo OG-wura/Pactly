@@ -19,6 +19,7 @@ import type { Db, DbOrTx } from "../db/client.js";
 import type { EscrowState } from "../db/schema.js";
 import type { ChainEvent, ChainEventAnomaly, EventName, FetchEvents } from "./events.js";
 import { matchWaitlistForBookingSlotSync } from "../services/waitlist.js";
+import { safeLedgerWriteSync, writeDepositLedgerForChainEventSync } from "../services/providerLedger.js";
 
 /**
  * `released` and `forfeited` both end with the professional paid, so both
@@ -114,6 +115,12 @@ export async function processEvent(
       if (event.eventType === "released") {
         recordVerifiedSessionCountedSync(tx, event.bookingId, booking.providerProfileId, clock.nowSeconds());
       }
+      // Issue #355: the money movement's ledger entry commits in the same
+      // transaction as the escrow-state write and the dedupe insert, so a
+      // replay writes neither and a crash writes neither.
+      safeLedgerWriteSync(`booking ${event.bookingId} chain.${event.eventType}`, () =>
+        writeDepositLedgerForChainEventSync(tx, booking, event.eventType, clock.nowSeconds()),
+      );
     }
     if (inserted) {
       appendAuditEntrySync(tx, {

@@ -23,6 +23,7 @@
     "db:check": "tsx src/db/maintenanceCli.ts check",
     "db:restore": "tsx src/db/maintenanceCli.ts restore",
     "bench:queries": "tsx scripts/bench-queries.ts",
+    "ledger:backfill": "tsx src/seed/backfillLedger.ts",
     "reindex": "tsx src/chain/reindex.ts",
     "search:rebuild": "tsx src/tools/rebuildSearch.ts"
   },

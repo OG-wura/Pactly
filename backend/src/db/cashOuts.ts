@@ -8,6 +8,7 @@ import { and, desc, eq, inArray, isNotNull, isNull, ne, notInArray } from "drizz
 
 import type { Db, DbOrTx } from "./client.js";
 import { cashOuts, type CashOutState } from "./schema.js";
+import { recordCashOutFailedLedgerSync, recordCashOutSentLedgerSync } from "../services/providerLedger.js";
 import { sql } from "drizzle-orm";
 
 export type CashOutRow = typeof cashOuts.$inferSelect;
@@ -139,6 +140,12 @@ export interface CashOutPatch {
 
 export function updateCashOutSync(db: DbOrTx, id: string, patch: CashOutPatch): void {
   db.update(cashOuts).set(patch).where(eq(cashOuts.id, id)).run();
+  if (patch.status === "failed") {
+    // Issue #355: a payout that fails after its transfer was sent appends the
+    // return entry with the status change; one that never left the wallet
+    // appends nothing (the helper looks for the sent entry).
+    recordCashOutFailedLedgerSync(db, id, patch.updatedAt);
+  }
 }
 
 /** Issue #249: records that a signed transfer envelope was relayed, before
@@ -191,6 +198,13 @@ export function markCashOutSentSync(db: DbOrTx, id: string, txHash: string, sent
     })
     .where(and(eq(cashOuts.id, id), isNull(cashOuts.paymentTxHash), ne(cashOuts.status, "paid_out")))
     .run();
+  if (result.changes > 0) {
+    // Issue #355: every path that marks a cash-out sent (submit, the payment
+    // reconciler, resume/cancel after a ledger lookup, a late confirmation of
+    // a failed or expired row) goes through here, so the entry is written
+    // once, in the caller's transaction.
+    recordCashOutSentLedgerSync(db, id, txHash, sentAt);
+  }
   return result.changes > 0;
 }
 

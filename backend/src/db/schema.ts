@@ -1767,6 +1767,54 @@ export interface PersistedTimestampColumn {
 }
 
 /**
+ * Issue #355: the append-only provider earnings ledger. One row per money
+ * movement affecting a shop: deposit release, forfeiture, informational
+ * refund, dispute decision, balance paid on platform or in cash, a cash
+ * balance correction, and a cash-out sent or failed/returned. Rows are never
+ * updated or deleted; corrections are new rows. `amount` is a signed integer
+ * string in the asset's smallest unit (AD-7) and sums use BigInt. A unique
+ * `sourceKey` per source event makes writes idempotent under replay.
+ */
+export const PROVIDER_LEDGER_KINDS = [
+  "deposit_released",
+  "deposit_forfeited",
+  "deposit_refunded",
+  "dispute_split",
+  "balance_paid_platform",
+  "balance_paid_cash",
+  "balance_cash_correction",
+  "cash_out_sent",
+  "cash_out_failed",
+] as const;
+export type ProviderLedgerKind = (typeof PROVIDER_LEDGER_KINDS)[number];
+
+export const providerLedgerEntries = sqliteTable(
+  "provider_ledger_entries",
+  {
+    id: text("id").primaryKey(),
+    providerProfileId: text("provider_profile_id")
+      .notNull()
+      .references(() => providerProfiles.id),
+    bookingId: text("booking_id"),
+    cashOutId: text("cash_out_id"),
+    kind: text("kind", { enum: PROVIDER_LEDGER_KINDS }).notNull(),
+    /** Signed integer string, smallest unit (AD-7). */
+    amount: text("amount").notNull(),
+    asset: text("asset").notNull().default("USDC"),
+    txHash: text("tx_hash"),
+    /** UTC epoch seconds: when the movement happened on chain or was recorded. */
+    occurredAt: integer("occurred_at").notNull(),
+    /** Unique per source event (`booking:<id>:<kind>`, `cashout:<id>:<kind>`). */
+    sourceKey: text("source_key").notNull().unique(),
+    /** UTC epoch seconds. */
+    recordedAt: integer("recorded_at").notNull(),
+  },
+  (table) => [
+    index("idx_provider_ledger_provider_time").on(table.providerProfileId, table.occurredAt, table.id),
+  ],
+);
+
+/**
  * Authoritative registry of every persisted timestamp column and its unit
  * (mirrored in `docs/TIMESTAMP_UNITS.md` and checked by `test/clock.test.ts`).
  * Any new timestamp column added to this schema must be registered here with
@@ -1904,4 +1952,6 @@ export const PERSISTED_TIMESTAMP_COLUMNS: readonly PersistedTimestampColumn[] = 
   { table: "booking_series", column: "first_starts_at", unit: "seconds" },
   { table: "booking_series", column: "hold_expires_at", unit: "seconds" },
   { table: "booking_series", column: "created_at", unit: "ms" },
+  { table: "provider_ledger_entries", column: "occurred_at", unit: "seconds" },
+  { table: "provider_ledger_entries", column: "recorded_at", unit: "seconds" },
 ] as const;

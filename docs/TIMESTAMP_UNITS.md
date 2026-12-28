@@ -141,6 +141,8 @@ Existing stored rows are intentionally unchanged; this inventory records the exa
 | `booking_series` | `first_starts_at` | `firstStartsAt` | **epoch seconds** | UTC epoch seconds of the first occurrence in the series |
 | `booking_series` | `hold_expires_at` | `holdExpiresAt` | **epoch seconds** | Shared hold expiry across every occurrence in the series |
 | `booking_series` | `created_at` | `createdAt` | **epoch ms** | When the booking series row was created |
+| `provider_ledger_entries` | `occurred_at` | `occurredAt` | **epoch seconds** | When the money movement happened or was recorded |
+| `provider_ledger_entries` | `recorded_at` | `recordedAt` | **epoch seconds** | When the ledger row was written |
 
 ## Expiry Boundary Rule
 

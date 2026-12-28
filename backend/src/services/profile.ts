@@ -11,6 +11,7 @@
  * "typed error, never a raw one" discipline `services/booking.ts` and
  * `auth/challenge.ts` already follow.
  */
+import { NotAProviderError } from "./errors.js";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 
@@ -166,12 +167,7 @@ export class ProviderNotFoundError extends Error {
   }
 }
 
-export class NotAProviderError extends Error {
-  constructor(message = "This wallet does not own a provider profile.") {
-    super(message);
-    this.name = "NotAProviderError";
-  }
-}
+export { NotAProviderError } from "./errors.js";
 
 export class InvalidProviderRulesError extends Error {
   readonly details: Record<string, string>;
