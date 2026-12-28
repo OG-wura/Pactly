@@ -296,3 +296,38 @@ test("the API layer still refuses unknown requests rather than crashing", async 
   );
   void errorResponse;
 });
+
+test("flow: an expired figure shows today's amount and accepting it opens the transfer at the new one", async () => {
+  const wallet = createFakeWallet();
+  cleanups.push(wallet.restore);
+  const expired = makeLocalDeposit({ status: "waiting", sellAmount: "97.51", quoteExpiresAt: now() - 5, needsNewQuote: true });
+  const api = createFakeApi()
+    .on("GET", "/providers/p1", () => ({ body: makeProviderProfile() }))
+    .on("GET", "/quote", () => ({ body: { ...makeQuote(), fiat: { amount: "1099.40", currency: "TRY", decimals: 2 } } }))
+    .on("GET", "/rate", () => ({ body: makeRate() }))
+    .on("POST", "/bookings/hold", () => ({ body: makeHold() }))
+    .on("GET", "/bookings/b1", () => ({ body: makeHeldBookingView() }))
+    .on("POST", "/bookings/b1/anchor/challenge", () => ({ body: { authenticated: true } }))
+    .on("GET", "/bookings/b1/deposit/local", () => ({ body: expired }))
+    .on("POST", "/bookings/b1/deposit/local", () => ({
+      body: makeLocalDeposit({ status: "waiting", sellAmount: "1099.41", quoteExpiresAt: now() + 900 }),
+    }));
+  cleanups.push(api.install());
+
+  renderWithProviders(<BookingPage />, {
+    route: `/book/p1?slot=${FUTURE_SLOT}`,
+    path: "/book/:providerId",
+    session: TEST_SESSION,
+  });
+
+  await screen.findByText(/This amount has expired\. The new amount is about 1,099\.40 TRY\./);
+  await waitFor(() => assert.ok(assertiveText().includes("Accept the new amount")));
+  assert.equal(screen.queryByRole("button", { name: /Confirm .* sent/ }), null, "the expired figure cannot be confirmed");
+
+  fireEvent.click(screen.getByRole("button", { name: "Accept the new amount" }));
+  await screen.findByText("1,099.41 TRY");
+  await screen.findByText("This figure expires in 15 minutes");
+  assert.equal(screen.queryByRole("button", { name: "Accept the new amount" }), null);
+  const [request] = api.calls("POST", "/bookings/b1/deposit/local");
+  assert.equal((request?.body as { quote: { fiat: { amount: string } } }).quote.fiat.amount, "1099.40");
+});

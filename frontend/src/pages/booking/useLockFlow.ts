@@ -718,6 +718,20 @@ export function useLockFlow(options: UseLockFlowOptions) {
     });
   }, [dispatch, quoteAmount]);
 
+  // Issue #253: the reserved figure ran out, so load today's one for the
+  // client to accept.
+  const needsNewQuote = options.localDeposit?.needsNewQuote === true;
+  useEffect(() => {
+    if (!needsNewQuote || !quoteAmount) return;
+    void dispatch({
+      type: "quote-refresh-requested",
+      amount: quoteAmount,
+      refresh: true,
+      showBusy: false,
+      failureMessage: "We couldn't load the new local-currency price.",
+    });
+  }, [dispatch, needsNewQuote, quoteAmount]);
+
   const dismissedLocalNotice = useCallback(
     () =>
       `That didn't go through. The slot is still yours for ${formatHoldCountdown(stateRef.current.holdSecondsLeft)}.`,

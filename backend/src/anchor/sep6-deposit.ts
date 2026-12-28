@@ -42,6 +42,8 @@ export interface OpenSep6DepositParams {
   amount: string;
   /** Booking id, sent as the anchor's memo/reference when it accepts one. */
   memo: string;
+  /** Firm SEP-38 quote id, when the anchor issued one. */
+  quoteId?: string;
 }
 
 export interface OpenSep6DepositResult {
@@ -253,6 +255,9 @@ export async function openSep6Deposit(
   if (params.memo.length > 0 && params.memo.length <= 28) {
     url.searchParams.set("memo", params.memo);
     url.searchParams.set("memo_type", "text");
+  }
+  if (params.quoteId) {
+    url.searchParams.set("quote_id", params.quoteId);
   }
 
   let response: Pick<Response, "ok" | "status" | "json" | "text">;

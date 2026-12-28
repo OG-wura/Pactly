@@ -170,6 +170,7 @@ import { getEscrowDisputeOpening, getEscrowDisputeOpeningsForBookings, recordEsc
 import { getProviderProfileById, getProviderProfileByWallet } from "../db/providerProfiles.js";
 import { getReviewByBookingId, getReviewsForBookings, toReviewView, type ReviewView } from "../db/reviews.js";
 import { computeDepositAmount, NotAProviderError, ProviderNotFoundError } from "./profile.js";
+import { firmQuoteExpiresAt } from "./depositQuote.js";
 import { computeSuggestedOutcome } from "./disputePolicy.js";
 import { readClientUsdcHoldings, requireUsdcTrustline, type ClientUsdcHoldings, type UsdcTrustlineDeps } from "../anchor/trustline.js";
 import { FIAT_AMOUNT_DECIMALS, USDC_AMOUNT_DECIMALS, validatedDecimalAmount } from "../anchor/sep6-deposit.js";
@@ -1953,8 +1954,12 @@ export async function lockDeposit(
   }
   try {
     const existingAllocation = await getBookingAllocation(db, booking.clientWalletAddress, bookingId);
+    // Issue #253: the id of a reserved firm quote was issued by the anchor;
+    // the browser's value never replaces it.
+    const anchorQuoteId =
+      firmQuoteExpiresAt(booking) === undefined ? deps.anchorQuoteId : (booking.anchorQuoteId ?? undefined);
     auditedTransaction(db, (tx) => {
-      updateEscrowContractIdSync(tx, bookingId, deployResult.contractId, deployResult.unsignedXdr, deployResult.txHash, deps.anchorQuoteId);
+      updateEscrowContractIdSync(tx, bookingId, deployResult.contractId, deployResult.unsignedXdr, deployResult.txHash, anchorQuoteId);
       if (!existingAllocation) {
         insertFundLedgerSync(tx, {
           walletAddress: booking.clientWalletAddress,

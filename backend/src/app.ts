@@ -1465,7 +1465,7 @@ export function createApp(dependencies: AppDependencies): App {
       const now = clock.nowMs();
       c.header("Cache-Control", `public, max-age=60${stale ? ", must-revalidate" : ""}`);
       c.header("Age", String(Math.max(0, Math.floor((now - fetchedAtMs) / 1000))));
-      return c.json(rate);
+      return c.json({ ...rate, indicative: true });
     } catch (error) {
       if (error instanceof RateUnavailableError) {
         return c.json({ code: "RATE_UNAVAILABLE", message: "We couldn't reach the currency exchange just now." }, 503);
@@ -1622,7 +1622,7 @@ export function createApp(dependencies: AppDependencies): App {
       // read -- no hold, no booking, no escrow state is touched.
       const refresh = c.req.query("refresh") === "1";
       const quote = await fetchIndicativePrice({ amount }, { fetchImpl: quoteFetchImpl, clock, forceRefresh: refresh, store: cacheStore });
-      return c.json(quote);
+      return c.json({ ...quote, indicative: true });
     } catch (error) {
       if (error instanceof AnchorQuoteUnsupportedError) {
         return c.json(

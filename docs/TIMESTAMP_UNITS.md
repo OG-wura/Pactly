@@ -42,6 +42,7 @@ Existing stored rows are intentionally unchanged; this inventory records the exa
 | `bookings` | `in_person_balance_corrected_at` | `inPersonBalanceCorrectedAt` | **epoch seconds** | When the shop corrected a recorded in-person balance |
 | `bookings` | `anchor_deposit_expires_at` | `anchorDepositExpiresAt` | **epoch seconds** | Anchor-reported SEP-6 deposit expiry |
 | `bookings` | `anchor_deposit_updated_at` | `anchorDepositUpdatedAt` | **epoch seconds** | Last successful SEP-6 deposit open/poll |
+| `bookings` | `anchor_quote_expires_at` | `anchorQuoteExpiresAt` | **epoch seconds** | When the SEP-38 quote behind the local-currency deposit expires |
 | `bookings` | `verified_session_counted_at` | `verifiedSessionCountedAt` | **epoch seconds** | Once-only marker when the release incremented `verified_session_count` |
 | `bookings` | `provider_cancellation_counted_at` | `providerCancellationCountedAt` | **epoch seconds** | Once-only marker when `provider-cancel` incremented `provider_cancellation_count` |
 | `bookings` | `conflicted_at` | `conflictedAt` | **epoch seconds** | When reconciler confirmed funding on a slot already held by another booking |

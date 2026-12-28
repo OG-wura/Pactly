@@ -737,6 +737,8 @@ export interface QuoteResponse {
   /** UTC epoch seconds at which the quote stops being honoured. */
   expiresAt: number;
   spreadApplied: true;
+  /** Public price reads are indicative, not a reserved firm quote. */
+  indicative?: boolean;
 }
 
 /** `GET /rate`'s response -- TRY per 1 USDC as a decimal string (e.g.
@@ -748,6 +750,7 @@ export interface RateResponse {
   decimals: number;
   /** UTC epoch seconds. */
   quotedAt: number;
+  indicative?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -789,6 +792,16 @@ export interface LocalDepositView {
   amountInAsset?: string;
   amountOutAsset?: string;
   amountFeeAsset?: string;
+  /** Fiat amount to transfer. */
+  sellAmount?: string;
+  /** UTC epoch seconds at which the reserved firm quote expires. */
+  quoteExpiresAt?: number;
+  /** The anchor offered no firm quote; `sellAmount` is not reserved. */
+  indicative?: boolean;
+  /** The figure ran out (or is about to); the client must accept a new one. */
+  needsNewQuote?: boolean;
+  /** A late transfer credited less than the deposit. */
+  shortfall?: boolean;
 }
 
 export interface NeedsIdentityResult {

@@ -27,6 +27,7 @@ import { eq } from "drizzle-orm";
 import { getFreshAnchorJwt } from "./auth.js";
 import { insertFundLedgerSync } from "../db/fundLedger.js";
 import { HOLD_DURATION_SECONDS } from "./booking.js";
+import { capHoldToQuote } from "./depositQuote.js";
 
 export const ANCHOR_POLL_CALL_CAP = 8;
 export const MAX_HOLD_EXTENSION_SECONDS = 60 * 60;
@@ -85,7 +86,7 @@ function holdStillExtendable(booking: BookingRow, nowSeconds: number): boolean {
 async function extendPendingHold(db: Db, booking: BookingRow, nowSeconds: number): Promise<void> {
   if (!holdStillExtendable(booking, nowSeconds)) return;
   const cap = Math.floor(booking.createdAt / 1000) + MAX_HOLD_EXTENSION_SECONDS;
-  const nextExpiry = Math.min(nowSeconds + HOLD_DURATION_SECONDS, cap);
+  const nextExpiry = capHoldToQuote(booking, Math.min(nowSeconds + HOLD_DURATION_SECONDS, cap));
   if (booking.holdExpiresAt === null || nextExpiry > booking.holdExpiresAt) {
     await extendHoldExpiresAt(db, booking.id, nextExpiry);
   }

@@ -1793,6 +1793,32 @@ export async function setAnchorDeposit(db: Db, bookingId: string, snapshot: Anch
   return result.changes > 0;
 }
 
+/** Issue #253: the quote the current local-currency transfer runs on. */
+export interface AnchorQuoteSnapshot {
+  id: string | null;
+  sellAmount: string;
+  buyAmount: string;
+  fee: string | null;
+  feeAsset: string | null;
+  expiresAt: number;
+  indicative: boolean;
+}
+
+export async function setAnchorQuote(db: Db, bookingId: string, quote: AnchorQuoteSnapshot): Promise<void> {
+  await db
+    .update(bookings)
+    .set({
+      anchorQuoteId: quote.id,
+      anchorQuoteSellAmount: quote.sellAmount,
+      anchorQuoteBuyAmount: quote.buyAmount,
+      anchorQuoteFee: quote.fee,
+      anchorQuoteFeeAsset: quote.feeAsset,
+      anchorQuoteExpiresAt: quote.expiresAt,
+      anchorQuoteIndicative: quote.indicative ? 1 : 0,
+    })
+    .where(eq(bookings.id, bookingId));
+}
+
 /** Story 2.4: extend the hold while a local-currency transfer is still
  * progressing -- only while `escrow_state` is still null, so a lock that
  * lands mid-poll cannot have its hold rewritten. */

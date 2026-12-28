@@ -65,7 +65,7 @@ import { formatFiatAmount } from "../../lib/money";
 import { providerPhotoSrc } from "../../lib/providerPhotos";
 import { formatSlotDay, formatSlotTime, formatSlotWithZone, groupSlotsByDay } from "../../lib/time";
 import { signingAddressMismatch } from "../../lib/walletConfirmation";
-import { displayedQuoteIsStale, type DisplayedQuote } from "../../lib/quoteFreshness";
+import { displayedQuoteIsStale, formatQuoteExpiry, type DisplayedQuote } from "../../lib/quoteFreshness";
 import { resumeInit, resumeUrl } from "../../lib/resumeFlow";
 import { isAnchorCompletionMessage } from "../../lib/anchorPopup";
 import { ANCHOR_HOME_DOMAIN } from "../../wallet/endpoints";
@@ -731,7 +731,7 @@ export function BookingPage() {
                 <span>Indicative equivalent</span>
                 <strong>
                   {formatFiatAmount(depositQuote.quote.fiat.amount)} {depositQuote.quote.fiat.currency}
-                  {displayedQuoteIsStale(depositQuote) ? " · price is old" : " · indicative"}
+                  {displayedQuoteIsStale(depositQuote) ? " · price is old" : ` · indicative · ${formatQuoteExpiry(depositQuote.quote.expiresAt)}`}
                 </strong>
               </div>
             )}
@@ -860,6 +860,12 @@ export function BookingPage() {
                     onOpenInteractive={() => {
                       if (localDeposit.interactiveUrl) openInteractivePopup(localDeposit.interactiveUrl);
                     }}
+                    newFigure={
+                      depositQuote && !displayedQuoteIsStale(depositQuote)
+                        ? formatFiatAmount(depositQuote.quote.fiat.amount)
+                        : undefined
+                    }
+                    onAcceptQuote={() => void startLocalCurrency()}
                   />
                 )}
                 {localReceived && (
