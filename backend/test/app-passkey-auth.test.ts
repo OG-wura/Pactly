@@ -12,10 +12,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Account, BASE_FEE, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
 
-import { createApp, type App } from "../src/app.js";
+import type { App } from "../src/app.js";
+import { createFakeClock } from "../src/clock.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt, verifyPactlyJwt } from "../src/auth/challenge.js";
 import { createPactlySession } from "../src/auth/sessions.js";
-import { getPasskeyCredentialById, getUserByWalletAddress, insertWebauthnChallenge } from "../src/db/users.js";
+import { getPasskeyCredentialById, getUserByWalletAddress } from "../src/db/users.js";
 import { FakeAuthenticator } from "./fakeAuthenticator.js";
 import { openTestDatabase, closeDatabase } from "./helpers.js";
 
@@ -24,7 +26,7 @@ const NETWORK = Networks.TESTNET;
 test("session routes rotate, list, revoke and reject pre-change access tokens", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const wallet = Keypair.random().publicKey();
     const first = await createPactlySession(result.db, wallet, "First browser");
     const second = await createPactlySession(result.db, wallet, "Second browser");
@@ -94,7 +96,7 @@ async function registerWithPasskey(app: App, displayName = "Ada"): Promise<Regis
 test("POST /auth/passkey/register/options returns a ceremony id and discoverable-credential creation options", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await postJson(app, "/auth/passkey/register/options", { displayName: "Ada" });
     assert.equal(response.status, 200);
     const body = (await response.json()) as {
@@ -120,17 +122,13 @@ test("POST /auth/passkey/register/options returns a ceremony id and discoverable
 test("register/verify: an expired or unknown challenge is 410 CHALLENGE_EXPIRED; a live one with a bad response is 401 PASSKEY_INVALID", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const clock = createFakeClock(1_700_000_000_000);
+    const app = createTestApp(result.db, { clock });
 
-    const expiredId = randomUUID();
-    await insertWebauthnChallenge(result.db, {
-      id: expiredId,
-      kind: "register",
-      challenge: "stale",
-      userId: randomUUID(),
-      displayName: "Old",
-      expiresAt: Date.now() - 1,
-    });
+    const expiringOptions = await postJson(app, "/auth/passkey/register/options", { displayName: "Old" });
+    const { registrationId: expiredId } = (await expiringOptions.json()) as { registrationId: string };
+    // Advance fake clock past the 5-minute registration challenge TTL.
+    clock.advanceSeconds(5 * 60);
     const expired = await postJson(app, "/auth/passkey/register/verify", { registrationId: expiredId, response: {} });
     assert.equal(expired.status, 410);
     assert.equal(((await expired.json()) as { code: string }).code, "CHALLENGE_EXPIRED");
@@ -162,12 +160,21 @@ test("a full registration creates the user with a custodial wallet, signs them i
   const result = openTestDatabase();
   try {
     const friendbotCalls: string[] = [];
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       accountReadyDeps: {
         fetchImpl: async (url) => {
           friendbotCalls.push(url);
           throw new Error("friendbot offline in this test");
         },
+      },
+      cashOutDeps: {
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          text: async () => `[[CURRENCIES]]\ncode = "USDC"\nissuer = "GAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQDZ7H"\n`,
+          json: async () => ({}),
+        }) as any,
+        readBalance: async () => ({ balance: "0", hasTrustline: false }),
       },
     });
     const { token, walletAddress } = await registerWithPasskey(app, "Ada");
@@ -187,7 +194,21 @@ test("a full registration creates the user with a custodial wallet, signs them i
     // GET /me/account reports the flags and retries readiness lazily.
     const me = await app.request("/me/account", { headers: { authorization: `Bearer ${token}` } });
     assert.equal(me.status, 200);
-    assert.deepEqual(await me.json(), { walletAddress, displayName: "Ada", funded: false, usdcTrustline: false });
+    assert.deepEqual(await me.json(), {
+      walletAddress,
+      displayName: "Ada",
+      funded: false,
+      usdcTrustline: false,
+      unallocatedBalance: "0",
+      unallocated: {
+        balance: "0",
+        unallocated: "0",
+        unallocatedBalance: "0",
+        asset: "USDC",
+        hasTrustline: false,
+        belowWithdrawalMinimum: false,
+      },
+    });
     await tick();
     assert.equal(friendbotCalls.length, 2);
   } finally {
@@ -198,7 +219,7 @@ test("a full registration creates the user with a custodial wallet, signs them i
 test("POST /auth/passkey/login/options returns a ceremony id and username-less request options", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await postJson(app, "/auth/passkey/login/options", {});
     assert.equal(response.status, 200);
     const body = (await response.json()) as {
@@ -218,9 +239,9 @@ test("POST /auth/passkey/login/options returns a ceremony id and username-less r
 test("login/verify: unknown credential is 404 PASSKEY_UNKNOWN; a registered passkey signs in, advances its counter, and cannot replay the ceremony", async () => {
   const result = openTestDatabase();
   try {
-    let now = Date.now();
-    const app = createApp(result.db, {
-      passkeyDeps: { now: () => now },
+    const clock = createFakeClock(1_700_000_000_000);
+    const app = createTestApp(result.db, {
+      clock,
       accountReadyDeps: { fetchImpl: async () => { throw new Error("offline"); } },
     });
     const registered = await registerWithPasskey(app);
@@ -243,7 +264,7 @@ test("login/verify: unknown credential is 404 PASSKEY_UNKNOWN; a registered pass
     assert.equal(login.status, 200, loginText);
     const session = JSON.parse(loginText) as { token: string; walletAddress: string };
     assert.equal(session.walletAddress, registered.walletAddress);
-    assert.equal((await verifyPactlyJwt(session.token)).walletAddress, registered.walletAddress);
+    assert.equal((await verifyPactlyJwt(session.token, { clock })).walletAddress, registered.walletAddress);
     const credential = await getPasskeyCredentialById(result.db, registered.authenticator.credentialIdBase64Url);
     assert.equal(credential?.counter, registered.authenticator.counter);
 
@@ -265,7 +286,7 @@ test("login/verify: unknown credential is 404 PASSKEY_UNKNOWN; a registered pass
 
     // An expired login challenge is invalid too.
     const optionsC = (await (await postJson(app, "/auth/passkey/login/options", {})).json()) as { loginId: string; options: { challenge: string } };
-    now += 6 * 60 * 1000;
+    clock.advanceSeconds(6 * 60);
     const expired = await postJson(app, "/auth/passkey/login/verify", {
       loginId: optionsC.loginId,
       response: registered.authenticator.createAuthenticationResponse(optionsC.options.challenge),
@@ -282,7 +303,7 @@ test("login/verify: unknown credential is 404 PASSKEY_UNKNOWN; a registered pass
 test("GET /me/account and POST /me/sign: 401 without a JWT, 404 NO_CUSTODIAL_ACCOUNT for a legacy wallet JWT", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     assert.equal((await app.request("/me/account")).status, 401);
     assert.equal((await postJson(app, "/me/sign", { unsignedXdr: "AAAA" })).status, 401);
 
@@ -302,7 +323,7 @@ test("GET /me/account and POST /me/sign: 401 without a JWT, 404 NO_CUSTODIAL_ACC
 test("POST /me/sign refuses a transaction outside the signing policy with 403 and bad XDR with 400", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       accountReadyDeps: { fetchImpl: async () => { throw new Error("offline"); } },
     });
     const { token, walletAddress } = await registerWithPasskey(app);
@@ -323,6 +344,35 @@ test("POST /me/sign refuses a transaction outside the signing policy with 403 an
     assert.equal(((await bad.json()) as { code: string }).code, "invalid_request");
     const missing = await postJson(app, "/me/sign", {}, token);
     assert.equal(missing.status, 400);
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("GET /me/account still answers when the anchor cannot be reached", async () => {
+  const result = openTestDatabase();
+  try {
+    const app = createTestApp(result.db, {
+      accountReadyDeps: {
+        fetchImpl: async () => {
+          throw new Error("friendbot offline in this test");
+        },
+      },
+      cashOutDeps: {
+        fetchImpl: async () => {
+          throw new Error("anchor offline in this test");
+        },
+        readBalance: async () => {
+          throw new Error("horizon offline in this test");
+        },
+      },
+    });
+    const { token, walletAddress } = await registerWithPasskey(app, "Ada");
+    const me = await app.request("/me/account", { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(me.status, 200);
+    const body = (await me.json()) as { walletAddress: string; unallocatedBalance: string };
+    assert.equal(body.walletAddress, walletAddress);
+    assert.equal(body.unallocatedBalance, "0");
   } finally {
     closeDatabase(result);
   }

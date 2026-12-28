@@ -20,6 +20,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { Hono } from "hono";
 
 import { createApp } from "../backend/src/app.js";
+import { systemClock, type Clock } from "../backend/src/clock.js";
+import { config as appConfig, shouldSeedDemoData, type Config } from "../backend/src/config.js";
+import { productionAppDependencies, productionRunnerDependencies } from "../backend/src/composition.js";
+import { AnchorCacheStore } from "../backend/src/cache/store.js";
 import { closeDatabase, openDatabase } from "../backend/src/db/client.js";
 import { listCategories } from "../backend/src/db/categories.js";
 import { runRunnerTicksOnce } from "../backend/src/runner.js";
@@ -62,12 +66,17 @@ async function readBody(req: IncomingMessage): Promise<Buffer> {
 }
 
 /** Opens the database at `path` once to migrate it, and seeds the demo
- * listings into a brand-new one. */
-async function setupDatabase(path: string): Promise<void> {
+ * listings only when `allowDemoSeed` is true (never on a read-only request
+ * path, and never silently in `production` or `test`). */
+async function setupDatabase(
+  path: string,
+  clock: Clock = systemClock,
+  allowDemoSeed = false,
+): Promise<void> {
   const database = openDatabase(path, { ephemeral: true });
   try {
-    if ((await listCategories(database.db)).length === 0) {
-      await seedDemoData(database.db, "[vercel]");
+    if (allowDemoSeed && (await listCategories(database.db)).length === 0) {
+      await seedDemoData(database.db, "[vercel]", clock);
     }
   } finally {
     closeDatabase(database);
@@ -93,25 +102,45 @@ function sendError(res: ServerResponse, status: number, code: string, message: s
 
 /** The handler, over any `ObjectStore` -- Vercel Blob in production, an
  * in-memory fake in tests. */
-export function createHandler(store: ObjectStore): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
-  return (req, res) => handle(store, req, res);
+export function createHandler(
+  store: ObjectStore,
+  clock: Clock = systemClock,
+  profile: Pick<Config, "environment" | "seedDemoData"> = appConfig,
+): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
+  return (req, res) => handle(store, req, res, clock, profile);
 }
 
 export default createHandler(vercelBlobStore());
 
-async function handle(store: ObjectStore, req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const startedAt = Date.now();
+async function handle(
+  store: ObjectStore,
+  req: IncomingMessage,
+  res: ServerResponse,
+  clock: Clock = systemClock,
+  profile: Pick<Config, "environment" | "seedDemoData"> = appConfig,
+): Promise<void> {
+  const startedAt = clock.nowMs();
   const rewritten = new URL(req.url ?? "/api", "http://localhost");
   const path = rewritten.searchParams.get("path") ?? "";
   rewritten.searchParams.delete("path");
   rewritten.pathname = `/api${path ? `/${path.replace(/^\/+/, "")}` : ""}`;
   req.url = `${rewritten.pathname}${rewritten.search}`;
+
+  // Issue #277: long-lived SSE responses are limited on the serverless
+  // deployment. Answer 503 so the browser falls back to polling at once.
+  if (/\/(me|bookings\/[^/]+)\/stream$/.test(rewritten.pathname)) {
+    res.statusCode = 503;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ code: "STREAM_UNAVAILABLE", message: "Live updates are not available in this deployment." }));
+    return;
+  }
   const method = (req.method ?? "GET").toUpperCase();
+  const isReadOnly = READ_ONLY_METHODS.has(method);
   const host = req.headers.host ?? "localhost";
   const protocol = (req.headers["x-forwarded-proto"] as string | undefined)?.split(",")[0] ?? "https";
   const url = `${protocol}://${host}${req.url}`;
   // Read once: a replay needs the same body again.
-  const body = READ_ONLY_METHODS.has(method) ? undefined : await readBody(req);
+  const body = isReadOnly ? undefined : await readBody(req);
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers)) {
     if (value === undefined) continue;
@@ -121,6 +150,9 @@ async function handle(store: ObjectStore, req: IncomingMessage, res: ServerRespo
   const requestId = randomUUID();
   const workDir = `/tmp/pactly-${requestId}`;
   await mkdir(workDir, { recursive: true });
+  // Issue #330: serverless cold starts must never seed demo data on a
+  // read-only request path, and never silently outside development.
+  const allowDemoSeed = !isReadOnly && shouldSeedDemoData(profile);
 
   try {
     const run = await runPersisted<BufferedResponse>({
@@ -129,22 +161,32 @@ async function handle(store: ObjectStore, req: IncomingMessage, res: ServerRespo
       workDir,
       requestId,
       describe: `${method} ${rewritten.pathname}`,
-      lease: !READ_ONLY_METHODS.has(method),
+      lease: !isReadOnly,
       deadline: startedAt + config.maxDuration * 1000 - DEADLINE_MARGIN_MS,
-      setup: setupDatabase,
+      now: () => clock.nowMs(),
+      setup: (path) => setupDatabase(path, clock, allowDemoSeed),
       execute: async (databasePath) => {
         const database = openDatabase(databasePath, { ephemeral: true });
         try {
-          bindTrustlessWorkCircuit(database.db);
+          bindTrustlessWorkCircuit(database.db, clock);
           if (rewritten.pathname.includes("/bookings") || rewritten.pathname === "/api/health") {
             const decision = await decideServerlessReconcile(database.db, rewritten.pathname);
-            await runRunnerTicksOnce(database.db, {
+            await runRunnerTicksOnce({
+              ...productionRunnerDependencies(database.db, appConfig, clock),
               bookingId: decision.bookingId,
               skipReconcile: !decision.runReconcile,
             });
           }
           const root = new Hono();
-          root.route("/api", createApp(database.db, { passkeySponsorAvailable: false, walletLoginAvailable: false }));
+          root.route(
+            "/api",
+            createApp({
+              ...productionAppDependencies(database.db, appConfig, clock),
+              passkeySponsorAvailable: false,
+              walletLoginAvailable: false,
+              cacheStore: new AnchorCacheStore(database.sqlite),
+            }),
+          );
           const response = await root.fetch(
             new Request(url, { method, headers, ...(body !== undefined ? { body: new Uint8Array(body) } : {}) }),
             // `getConnInfo` (rate limiting) reads the socket from here; the

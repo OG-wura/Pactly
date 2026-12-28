@@ -7,9 +7,31 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, or, sql } from "drizzle-orm";
 
+import { systemClock, type Clock } from "../clock.js";
 import type { Db } from "./client.js";
 import { slotNotOnClosedDate } from "./closedDates.js";
-import { availabilitySlots, bookings } from "./schema.js";
+import { availabilitySlots, bookings, waitlistEntries } from "./schema.js";
+
+/** Issue #359: a slot is on a live calendar when it is the shop's own default
+ * one (no staff id) or its staff member is still active. Every client-facing
+ * listing applies this, so deactivating a member stops new holds at once. */
+function slotOnActiveCalendar() {
+  return sql`(${availabilitySlots.staffId} IS NULL OR EXISTS (
+    SELECT 1 FROM shop_staff WHERE shop_staff.id = ${availabilitySlots.staffId} AND shop_staff.is_active = 1
+  ))`;
+}
+
+/** `undefined` leaves the calendar unfiltered; `null` is the shop's own
+ * default calendar; a string is that staff member's. */
+function staffScope(staffId: string | null | undefined) {
+  if (staffId === undefined) return undefined;
+  return staffId === null ? isNull(availabilitySlots.staffId) : eq(availabilitySlots.staffId, staffId);
+}
+
+function distinctStarts<T extends { startsAt: number }>(rows: T[]): T[] {
+  const seen = new Set<number>();
+  return rows.filter((row) => (seen.has(row.startsAt) ? false : (seen.add(row.startsAt), true)));
+}
 
 export type AvailabilitySlotRow = typeof availabilitySlots.$inferSelect;
 
@@ -41,6 +63,17 @@ function activeBookingForSlot(now: number) {
   );
 }
 
+/** Issue #265: a slot under a live waitlist offer is reserved for the
+ * matched client's first claim and is not general sale, so client-facing
+ * open-slot lists exclude it exactly like a held slot. */
+function slotUnderLiveWaitlistOffer(now: number) {
+  return and(
+    eq(waitlistEntries.offeredSlotId, availabilitySlots.id),
+    eq(waitlistEntries.status, "offered"),
+    gt(waitlistEntries.offerExpiresAt, now),
+  );
+}
+
 /** Same definition as {@link activeBookingForSlot}, evaluated in JS against
  * an already-fetched row -- used by {@link replaceFutureSlots}'s per-row
  * loop, which needs a plain boolean rather than a correlated SQL fragment. */
@@ -54,12 +87,21 @@ function isBookingActive(booking: Pick<typeof bookings.$inferSelect, "escrowStat
 export interface ListFutureSlotsOptions {
   /** Injectable clock (UTC epoch seconds) -- defaults to the real one. */
   now?: number;
+  clock?: Clock;
   /** Caps the window to `now + withinSeconds` (the public route's "next 30
    * days"). Omitted entirely for a provider's own view, which sees every
    * future slot regardless of how far out it is. */
   withinSeconds?: number;
   /** Issue #36: minimum notice in minutes -- slots sooner than this are excluded. */
   minimumNoticeMinutes?: number;
+  /** Issue #359: `null` (the default for {@link listFutureSlots}) is the
+   * shop's own calendar, a string one staff member's; `undefined` on the
+   * client-facing listings means every active calendar. */
+  staffId?: string | null;
+  /** Issue #359: with `staffId` undefined, return one row per calendar
+   * instead of one per start time (so a caller can apply each member's own
+   * buffer and notice). */
+  perCalendar?: boolean;
 }
 
 /** Every slot for `providerProfileId` that starts after `now`, ascending --
@@ -70,11 +112,12 @@ export async function listFutureSlots(
   providerProfileId: string,
   options: ListFutureSlotsOptions = {},
 ): Promise<AvailabilitySlotRow[]> {
-  const now = options.now ?? Math.floor(Date.now() / 1000);
+  const now = options.now ?? (options.clock ?? systemClock).nowSeconds();
   const conditions = [
     eq(availabilitySlots.providerProfileId, providerProfileId),
     gt(availabilitySlots.startsAt, now),
     isNull(availabilitySlots.withdrawnAt),
+    staffScope(options.staffId === undefined ? null : options.staffId)!,
   ];
   if (options.withinSeconds !== undefined) {
     conditions.push(lte(availabilitySlots.startsAt, now + options.withinSeconds));
@@ -89,6 +132,7 @@ export async function listFutureSlots(
 export interface EarliestFutureSlotsOptions {
   /** Injectable clock (UTC epoch seconds) -- defaults to the real one. */
   now?: number;
+  clock?: Clock;
   /** Caps how many of each provider's earliest slots are kept -- the
    * card's "up to three earliest open slots" (Story 3.2 AC3). Unset keeps
    * every future slot for every requested provider. */
@@ -114,7 +158,7 @@ export async function listEarliestFutureSlotsByProvider(
   if (providerProfileIds.length === 0) {
     return result;
   }
-  const now = options.now ?? Math.floor(Date.now() / 1000);
+  const now = options.now ?? (options.clock ?? systemClock).nowSeconds();
   const limit = options.limit ?? Number.POSITIVE_INFINITY;
   const rows = await db
     .select()
@@ -127,15 +171,18 @@ export async function listEarliestFutureSlotsByProvider(
         // A one-off closed date removes the slot from every client-facing
         // list without rewriting the provider's repeating slot pattern.
         slotNotOnClosedDate(),
+        slotOnActiveCalendar(),
         // Story 3.4: a held or locked slot is never advertised on a card.
         notExists(db.select({ one: sql`1` }).from(bookings).where(activeBookingForSlot(now))),
+        notExists(db.select({ one: sql`1` }).from(waitlistEntries).where(slotUnderLiveWaitlistOffer(now))),
       ),
     )
     .orderBy(asc(availabilitySlots.providerProfileId), asc(availabilitySlots.startsAt));
   for (const row of rows) {
     const existing = result.get(row.providerProfileId);
     if (existing) {
-      if (existing.length < limit) {
+      // Issue #359: two members free at the same time are one offered start.
+      if (existing.length < limit && existing[existing.length - 1] !== row.startsAt) {
         existing.push(row.startsAt);
       }
     } else {
@@ -164,12 +211,17 @@ export async function listWeeklyPatternSlotsByProvider(
     .where(and(
       inArray(availabilitySlots.providerProfileId, providerProfileIds),
       gt(availabilitySlots.startsAt, now),
-      lte(availabilitySlots.startsAt, now + 7 * 24 * 60 * 60),
+      // Fetch an extra day in SQL so a shop whose local 7-day window crosses a
+      // fall-back transition (7 * 86,400 + 3,600s) is never truncated before
+      // `profile.ts` trims each shop to its own shop-local 7-day calendar window.
+      lte(availabilitySlots.startsAt, now + 8 * 24 * 60 * 60),
       isNull(availabilitySlots.withdrawnAt),
+      slotOnActiveCalendar(),
     ))
     .orderBy(asc(availabilitySlots.providerProfileId), asc(availabilitySlots.startsAt));
   for (const row of rows) {
     const slots = result.get(row.providerProfileId) ?? [];
+    if (slots[slots.length - 1] === row.startsAt) continue;
     slots.push(row.startsAt);
     result.set(row.providerProfileId, slots);
   }
@@ -186,14 +238,18 @@ export async function listOpenFutureSlots(
   providerProfileId: string,
   options: ListFutureSlotsOptions = {},
 ): Promise<AvailabilitySlotRow[]> {
-  const now = options.now ?? Math.floor(Date.now() / 1000);
+  const now = options.now ?? (options.clock ?? systemClock).nowSeconds();
   const conditions = [
     eq(availabilitySlots.providerProfileId, providerProfileId),
     gt(availabilitySlots.startsAt, now),
     isNull(availabilitySlots.withdrawnAt),
     slotNotOnClosedDate(),
+    slotOnActiveCalendar(),
     notExists(db.select({ one: sql`1` }).from(bookings).where(activeBookingForSlot(now))),
+        notExists(db.select({ one: sql`1` }).from(waitlistEntries).where(slotUnderLiveWaitlistOffer(now))),
   ];
+  const scope = staffScope(options.staffId);
+  if (scope) conditions.push(scope);
   if (options.withinSeconds !== undefined) {
     conditions.push(lte(availabilitySlots.startsAt, now + options.withinSeconds));
   }
@@ -202,11 +258,31 @@ export async function listOpenFutureSlots(
     const minStartTime = now + options.minimumNoticeMinutes * 60;
     conditions.push(gte(availabilitySlots.startsAt, minStartTime));
   }
-  return db
+  const rows = await db
     .select()
     .from(availabilitySlots)
     .where(and(...conditions))
     .orderBy(asc(availabilitySlots.startsAt));
+  // Issue #359: rows are per calendar; callers that want one row per start
+  // (`staffId` undefined) get the first, and keep using `.startsAt`.
+  return options.staffId === undefined && !options.perCalendar ? distinctStarts(rows) : rows;
+}
+
+/** Issue #359: every live slot row a hold at `startsAt` could take -- the
+ * shop's own calendar first, then staff members in the order they were added. */
+export async function listSlotsAtStart(db: Db, providerProfileId: string, startsAt: number): Promise<AvailabilitySlotRow[]> {
+  return db
+    .select()
+    .from(availabilitySlots)
+    .where(
+      and(
+        eq(availabilitySlots.providerProfileId, providerProfileId),
+        eq(availabilitySlots.startsAt, startsAt),
+        isNull(availabilitySlots.withdrawnAt),
+        slotOnActiveCalendar(),
+      ),
+    )
+    .orderBy(sql`${availabilitySlots.staffId} IS NOT NULL`, asc(availabilitySlots.createdAt), asc(availabilitySlots.id));
 }
 
 /** A plain lookup by primary key -- `services/booking.ts`'s `getBookingView`
@@ -225,6 +301,7 @@ export async function getSlotByProviderAndStart(
   db: Db,
   providerProfileId: string,
   startsAt: number,
+  staffId: string | null = null,
 ): Promise<AvailabilitySlotRow | undefined> {
   const rows = await db
     .select()
@@ -234,6 +311,7 @@ export async function getSlotByProviderAndStart(
         eq(availabilitySlots.providerProfileId, providerProfileId),
         eq(availabilitySlots.startsAt, startsAt),
         isNull(availabilitySlots.withdrawnAt),
+        staffScope(staffId)!,
       ),
     )
     .limit(1);
@@ -249,7 +327,7 @@ export async function listOpenSlotsInRange(
   providerProfileId: string,
   rangeStart: number,
   rangeEnd: number,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<number[]> {
   const rows = await db
     .select({ startsAt: availabilitySlots.startsAt })
@@ -262,11 +340,13 @@ export async function listOpenSlotsInRange(
         lt(availabilitySlots.startsAt, rangeEnd),
         isNull(availabilitySlots.withdrawnAt),
         slotNotOnClosedDate(),
+        slotOnActiveCalendar(),
         notExists(db.select({ one: sql`1` }).from(bookings).where(activeBookingForSlot(now))),
+        notExists(db.select({ one: sql`1` }).from(waitlistEntries).where(slotUnderLiveWaitlistOffer(now))),
       ),
     )
     .orderBy(asc(availabilitySlots.startsAt));
-  return rows.map((row) => row.startsAt);
+  return [...new Set(rows.map((row) => row.startsAt))];
 }
 
 /**
@@ -288,7 +368,10 @@ export async function closeSlotsInRange(
   providerProfileId: string,
   rangeStart: number,
   rangeEnd: number,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
+  /** Issue #359: `undefined` closes every calendar (a closed date is the whole
+   * shop's); `null` or an id limits it to one calendar. */
+  calendar?: string | null,
 ): Promise<number> {
   let closed = 0;
   db.transaction((tx) => {
@@ -302,6 +385,7 @@ export async function closeSlotsInRange(
           gte(availabilitySlots.startsAt, rangeStart),
           lt(availabilitySlots.startsAt, rangeEnd),
           isNull(availabilitySlots.withdrawnAt),
+          staffScope(calendar),
         ),
       )
       .all();
@@ -361,17 +445,28 @@ export async function replaceFutureSlots(
   db: Db,
   providerProfileId: string,
   slots: number[],
-  now: number = Math.floor(Date.now() / 1000),
+  now?: number,
+  /** Issue #359: whose calendar is being replaced; the shop's own by default.
+   * Other calendars are never touched. */
+  staffId: string | null = null,
+  clock: Clock = systemClock,
 ): Promise<void> {
+  const effectiveNow = now ?? clock.nowSeconds();
   const uniqueSorted = [...new Set(slots)].sort((a, b) => a - b);
   const desired = new Set(uniqueSorted);
-  const createdAt = Date.now();
+  const createdAt = clock.nowMs();
 
   db.transaction((tx) => {
     const futureSlots = tx
       .select()
       .from(availabilitySlots)
-      .where(and(eq(availabilitySlots.providerProfileId, providerProfileId), gt(availabilitySlots.startsAt, now)))
+      .where(
+        and(
+          eq(availabilitySlots.providerProfileId, providerProfileId),
+          gt(availabilitySlots.startsAt, effectiveNow),
+          staffScope(staffId)!,
+        ),
+      )
       .all();
 
     for (const slot of futureSlots) {
@@ -380,7 +475,7 @@ export async function replaceFutureSlots(
         .from(bookings)
         .where(eq(bookings.slotId, slot.id))
         .all();
-      const isActive = bookingsForSlot.some((booking) => isBookingActive(booking, now));
+      const isActive = bookingsForSlot.some((booking) => isBookingActive(booking, effectiveNow));
 
       if (isActive) {
         // Never touched, regardless of the caller's own desired set --
@@ -404,13 +499,13 @@ export async function replaceFutureSlots(
       if (bookingsForSlot.length === 0) {
         tx.delete(availabilitySlots).where(eq(availabilitySlots.id, slot.id)).run();
       } else if (slot.withdrawnAt === null) {
-        tx.update(availabilitySlots).set({ withdrawnAt: now }).where(eq(availabilitySlots.id, slot.id)).run();
+        tx.update(availabilitySlots).set({ withdrawnAt: effectiveNow }).where(eq(availabilitySlots.id, slot.id)).run();
       }
     }
 
     for (const startsAt of uniqueSorted) {
       tx.insert(availabilitySlots)
-        .values({ id: randomUUID(), providerProfileId, startsAt, createdAt })
+        .values({ id: randomUUID(), providerProfileId, startsAt, createdAt, staffId })
         .onConflictDoNothing()
         .run();
     }

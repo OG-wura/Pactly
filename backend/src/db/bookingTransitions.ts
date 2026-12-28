@@ -1,9 +1,10 @@
 /**
  * Issue #328: single declarative transition tables and guarded atomic writer
  * for all three lifecycle state machines (`escrowState`, `balanceState`, and
- * cash-out `status`). Every status column mutation routes through here;
- * direct `.set({ escrowState })`, `.set({ balanceState })`, or
- * `.set({ status })` writes outside this module are forbidden.
+ * cash-out `status`). Every status write is checked against these tables:
+ * the writers in `db/bookings.ts` and `db/cashOuts.ts` call
+ * {@link guardLifecycleTransitionSync} before their own statement, and no
+ * other module may write a status column.
  */
 import { and, eq, isNull } from "drizzle-orm";
 
@@ -36,35 +37,71 @@ export interface TransitionRule<S> {
   readonly sources: readonly TransitionSource[];
 }
 
-export const ESCROW_TRANSITIONS: readonly TransitionRule<EscrowState | null>[] = [
-  { from: null, to: "locked", sources: ["event_worker", "reconciler", "admin"] },
-  { from: null, to: "disputed", sources: ["event_worker", "reconciler", "admin"] },
-  { from: null, to: "released", sources: ["event_worker", "reconciler", "admin"] },
-  { from: null, to: "refunded", sources: ["event_worker", "reconciler", "admin"] },
-  { from: "locked", to: "disputed", sources: ["event_worker", "reconciler", "admin"] },
-  { from: "locked", to: "released", sources: ["event_worker", "reconciler", "user_action", "admin"] },
-  { from: "locked", to: "refunded", sources: ["event_worker", "reconciler", "admin"] },
-  { from: "disputed", to: "locked", sources: ["event_worker", "reconciler", "user_action", "admin"] },
-  { from: "disputed", to: "released", sources: ["event_worker", "reconciler", "admin"] },
-  { from: "disputed", to: "refunded", sources: ["event_worker", "reconciler", "admin"] },
-] as const;
+function pairs<S>(
+  froms: readonly S[],
+  tos: readonly Exclude<S, null>[],
+  sources: readonly TransitionSource[],
+): TransitionRule<S>[] {
+  const rules: TransitionRule<S>[] = [];
+  for (const from of froms) {
+    for (const to of tos) {
+      if (from !== to) rules.push({ from, to, sources });
+    }
+  }
+  return rules;
+}
 
+/**
+ * The escrow machine as the writers perform it today:
+ * - the event worker and the admin reindex mirror the chain and write
+ *   whatever state the chain reports, from any state;
+ * - the reconciler moves a booking only while it is not terminal;
+ * - a user action releases a non-terminal booking (`releaseDeposit`, which
+ *   mirrors evidence the reconciler already recorded) or withdraws a dispute
+ *   (`disputed -> locked`).
+ */
+export const ESCROW_TRANSITIONS: readonly TransitionRule<EscrowState | null>[] = pairs<EscrowState | null>(
+  [null, ...ESCROW_STATES],
+  ESCROW_STATES,
+  [],
+).map(({ from, to }) => {
+  const sources: TransitionSource[] = ["event_worker", "admin"];
+  const terminal = from === "released" || from === "refunded";
+  if (!terminal) {
+    sources.push("reconciler");
+    if (to === "released" || (from === "disputed" && to === "locked")) sources.push("user_action");
+  }
+  return { from, to, sources };
+});
+
+/**
+ * The balance machine: a payment (confirmed by the payer's submit or found
+ * later by the payment reconciler) or the provider's cash mark moves
+ * `unpaid` to a paid state, once. `updateBalanceState` is the unconditional
+ * maintenance writer and is the only `admin` source.
+ */
 export const BALANCE_TRANSITIONS: readonly TransitionRule<BalanceState>[] = [
-  { from: "unpaid", to: "paid_platform", sources: ["user_action", "admin"] },
-  { from: "unpaid", to: "paid_cash", sources: ["user_action", "admin"] },
-] as const;
+  { from: "unpaid", to: "paid_platform", sources: ["user_action", "reconciler", "admin"] },
+  { from: "unpaid", to: "paid_cash", sources: ["user_action", "reconciler", "admin"] },
+  ...pairs<BalanceState>(BALANCE_STATES, BALANCE_STATES, ["admin"]).filter(
+    (rule) => !(rule.from === "unpaid" && (rule.to === "paid_platform" || rule.to === "paid_cash")),
+  ),
+];
 
-export const CASH_OUT_TRANSITIONS: readonly TransitionRule<CashOutState>[] = [
-  { from: "awaiting_signature", to: "waiting", sources: ["reconciler", "user_action", "admin"] },
-  { from: "awaiting_signature", to: "sent", sources: ["user_action", "reconciler", "admin"] },
-  { from: "awaiting_signature", to: "paid_out", sources: ["reconciler", "admin"] },
-  { from: "awaiting_signature", to: "failed", sources: ["reconciler", "user_action", "admin"] },
-  { from: "waiting", to: "sent", sources: ["user_action", "reconciler", "admin"] },
-  { from: "waiting", to: "paid_out", sources: ["reconciler", "user_action", "admin"] },
-  { from: "waiting", to: "failed", sources: ["reconciler", "user_action", "admin"] },
-  { from: "sent", to: "paid_out", sources: ["reconciler", "user_action", "admin"] },
-  { from: "sent", to: "failed", sources: ["reconciler", "user_action", "admin"] },
-] as const;
+/**
+ * The cash-out machine. `paid_out` is final. Every other stored state can
+ * move to any other one: the anchor's answer decides `waiting`, `paid_out`,
+ * `failed` and `expired`; a resume moves `waiting` back to
+ * `awaiting_signature`; and a transfer that confirms late on the ledger
+ * moves a `failed` or `expired` row to `sent`. `confirming` is only ever
+ * shown, never stored, so nothing moves to or from it.
+ */
+const STORED_CASH_OUT_STATES = CASH_OUT_STATES.filter((state) => state !== "confirming");
+export const CASH_OUT_TRANSITIONS: readonly TransitionRule<CashOutState>[] = pairs<CashOutState>(
+  STORED_CASH_OUT_STATES.filter((state) => state !== "paid_out"),
+  STORED_CASH_OUT_STATES,
+  ["reconciler", "user_action", "admin"],
+);
 
 export const TRANSITION_TABLES: {
   readonly [M in LifecycleMachine]: readonly TransitionRule<StateMap[M]>[];
@@ -168,6 +205,49 @@ function recordRefusal<M extends LifecycleMachine>(
   return { status: "refused", reason, from, to };
 }
 
+export type GuardResult<S> =
+  | { readonly status: "allowed"; readonly from: S; readonly noop: boolean }
+  | Extract<TransitionResult<S>, { status: "refused" }>;
+
+function currentState<M extends LifecycleMachine>(db: DbOrTx, machine: M, id: string): { state: StateMap[M] } | undefined {
+  if (machine === "cash_out") {
+    const row = db.select({ status: cashOuts.status }).from(cashOuts).where(eq(cashOuts.id, id)).get();
+    return row ? { state: row.status as StateMap[M] } : undefined;
+  }
+  const row = db
+    .select({ escrowState: bookings.escrowState, balanceState: bookings.balanceState })
+    .from(bookings)
+    .where(eq(bookings.id, id))
+    .get();
+  if (!row) return undefined;
+  return { state: (machine === "escrow" ? row.escrowState : row.balanceState) as StateMap[M] };
+}
+
+/**
+ * The check every status writer in `db/bookings.ts` and `db/cashOuts.ts`
+ * runs before its own write: reads the current state and looks the move up
+ * in the tables. A refusal is counted and logged here and the writer then
+ * writes nothing; an allowed move (or a same-state write) is left to the
+ * writer's own statement, which keeps the columns, conditions and stream
+ * events that belong to it. Runs inside the caller's transaction when there
+ * is one.
+ */
+export function guardLifecycleTransitionSync<M extends LifecycleMachine>(
+  db: DbOrTx,
+  input: { machine: M; id: string; to: Exclude<StateMap[M], null>; source: TransitionSource; log?: TransitionLogger },
+): GuardResult<StateMap[M]> {
+  const log = input.log ?? defaultTransitionLog;
+  const row = currentState(db, input.machine, input.id);
+  if (!row) {
+    return recordRefusal(input.machine, input.id, undefined, input.to, input.source, "not_found", log) as GuardResult<StateMap[M]>;
+  }
+  const evaluated = evaluateTransition(input.machine, row.state, input.to, input.source);
+  if (!evaluated.allowed) {
+    return recordRefusal(input.machine, input.id, row.state, input.to, input.source, evaluated.reason, log) as GuardResult<StateMap[M]>;
+  }
+  return { status: "allowed", from: row.state, noop: evaluated.noop };
+}
+
 export interface ApplyTransitionInput<M extends LifecycleMachine> {
   machine: M;
   id: string;
@@ -187,6 +267,11 @@ function runInsideTx<T>(db: DbOrTx, fn: (tx: DbOrTx) => T): T {
   return (db as Db).transaction((tx) => fn(tx));
 }
 
+/** A state-only writer over the same tables. The application's own writers
+ * (`db/bookings.ts`, `db/cashOuts.ts`) do not use it: they call
+ * {@link guardLifecycleTransitionSync} and then run their own statement,
+ * because a real state change also stamps `finalStateAt`, clears payment and
+ * swap columns and publishes stream events. */
 export function applyLifecycleTransitionSync<M extends LifecycleMachine>(
   db: DbOrTx,
   input: ApplyTransitionInput<M>,

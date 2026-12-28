@@ -23,7 +23,9 @@ import {
   rpc as StellarRpc,
 } from "@stellar/stellar-sdk";
 
+import { systemClock, toUtcDayString, type Clock } from "../clock.js";
 import { config } from "../config.js";
+import { outboundFetch } from "../http/outbound.js";
 import { encryptSecret, passkeyKitRailKeypair } from "../custodial/keys.js";
 import type { Db } from "../db/client.js";
 import { getUserByWalletAddress, insertUser, updateUserWalletAndSecret, saveVerifiedWalletCredential, deleteWalletCredential } from "../db/users.js";
@@ -34,7 +36,6 @@ import { SponsorPolicyError, type SponsoredCall } from "./sponsorPolicy.js";
 /** Stored on `users.encrypted_secret` so `/me/sign` knows there is no seed. */
 export const PASSKEY_KIT_SECRET_MARKER = "passkey-kit";
 
-const FRIENDBOT_TIMEOUT_MS = 20_000;
 const SUBMIT_POLL_MS = 2_000;
 const SUBMIT_POLL_ATTEMPTS = 20;
 
@@ -89,12 +90,14 @@ async function loadFeePayer(payer: Keypair, server: StellarRpc.Server) {
   }
   const url = new URL(config.friendbotUrl);
   url.searchParams.set("addr", payer.publicKey());
-  const response = await fetch(url, { signal: AbortSignal.timeout(FRIENDBOT_TIMEOUT_MS) });
-  if (!response.ok) throw new PasskeyKitSubmitError("Friendbot could not fund the testnet fee sponsor.");
+  const response = await outboundFetch(url);
+  if (!response.ok) {
+    throw new PasskeyKitSubmitError(`Friendbot refused to fund the passkey fee-payer (HTTP ${response.status}).`);
+  }
   return server.getAccount(payer.publicKey());
 }
 
-export async function submitPasskeyKitXdr(db: Db, call: SponsoredCall): Promise<{ hash: string }> {
+export async function submitPasskeyKitXdr(db: Db, call: SponsoredCall, clock: Clock = systemClock): Promise<{ hash: string }> {
   const prior = findSponsorship(db, call.id);
   if (prior?.state === "confirmed") return { hash: prior.hash };
   if (prior?.state === "failed") throw new SponsorPolicyError("SPONSOR_ALREADY_USED", "This wallet request already finished.", 409);
@@ -118,7 +121,7 @@ export async function submitPasskeyKitXdr(db: Db, call: SponsoredCall): Promise<
       prepared.sign(payer);
       hash = Buffer.from(prepared.hash()).toString("hex");
       const reserved = reserveSponsorship(db, {
-        id: call.id, day: new Date().toISOString().slice(0, 10), hash, reservedFee: fee,
+        id: call.id, day: toUtcDayString(clock), hash, reservedFee: fee,
         caller: call.caller, classification: call.classification,
       }, config.passkeySponsorDailyBudget);
       if (!reserved) {
@@ -186,6 +189,7 @@ export async function sessionForPasskeyKitWallet(
   db: Db,
   contractId: string,
   credential: { id: string; publicKey: string; counter: number; obsolete: string[]; now: number },
+  clock: Clock = systemClock,
 ): Promise<PasskeyKitSession> {
   if (!StrKey.isValidContract(contractId)) {
     throw new PasskeyKitAccountError();
@@ -212,7 +216,7 @@ export async function sessionForPasskeyKitWallet(
         displayName: "",
         walletAddress: railAddress,
         encryptedSecret,
-        createdAt: Date.now(),
+        createdAt: credential.now,
       });
       user = await getUserByWalletAddress(db, railAddress);
     }
@@ -234,6 +238,6 @@ export async function sessionForPasskeyKitWallet(
   }, contractId);
   if (!stored) throw new PasskeyKitAccountError("The wallet assertion was already used.");
   for (const id of credential.obsolete) deleteWalletCredential(db, user.id, id);
-  return { token: await issuePactlyJwt(railAddress), walletAddress: railAddress, contractId };
+  return { token: await issuePactlyJwt(railAddress, { clock }), walletAddress: railAddress, contractId };
 }
 

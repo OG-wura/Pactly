@@ -9,6 +9,7 @@
 import type { ListEscrowsParams, ListEscrowsResponse } from "@trustless-work/escrow-js";
 
 import type { AnchorFetchLike } from "../anchor/http.js";
+import type { Clock } from "../clock.js";
 import type { Db } from "../db/client.js";
 import { runReconcilerOnce } from "../escrow/trustless-work/reconciler.js";
 import { pollAnchorTransfersOnce } from "../services/anchorPoller.js";
@@ -20,6 +21,12 @@ import {
 import { purgeRotatedRenewals, revokeIdlePactlySessions } from "../auth/sessions.js";
 import { purgeExpiredIdempotencyResponses } from "../http/idempotency.js";
 import { expireHolds } from "../services/booking.js";
+import { runPurge } from "./purge.js";
+import { config } from "../config.js";
+import { processNotifications } from "../notifications/job.js";
+import { createLogTransport, createWebhookTransport } from "../notifications/transports.js";
+import type { NotificationTransport } from "../notifications/types.js";
+import { reconcilePendingPaymentsOnce, type PaymentReconcilerDeps } from "../services/paymentReconciler.js";
 
 /** Thrown by {@link JobContext.assertLease} once the job's lease is gone:
  * another instance may already be running it, so nothing more may be
@@ -70,7 +77,7 @@ export interface JobDefinition {
 
 /** The names of every job {@link buildJobRegistry} declares -- what the
  * admin listing reports as registered. */
-export const JOB_NAMES = ["reconciler", "hold-expiry", "anchor-poll", "ttl-keeper", "event-worker", "native-reconciler"] as const;
+export const JOB_NAMES = ["reconciler", "hold-expiry", "anchor-poll", "ttl-keeper", "event-worker", "native-reconciler", "purge", "payment-reconciler", "notifications"] as const;
 export type JobName = (typeof JOB_NAMES)[number];
 
 export const RECONCILER_INTERVAL_MS = 15_000;
@@ -80,9 +87,23 @@ export const TTL_KEEPER_INTERVAL_MS = 60_000;
 /** Event worker cadence. The native reconciler runs slower than this. */
 export const EVENT_WORKER_INTERVAL_MS = 15_000;
 export const NATIVE_RECONCILER_INTERVAL_MS = 60_000;
+/** Issue #266: auth-row purge + booking retention. Six-hourly is plenty
+ * for day-scale retention periods and keeps the batch deletes rare. */
+export const PURGE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+/** Issue #278: how often due notifications are delivered. */
+export const NOTIFICATION_INTERVAL_MS = 10_000;
+
+function defaultNotificationTransport(): NotificationTransport {
+  if (config.notificationWebhookUrl) {
+    return createWebhookTransport({ url: config.notificationWebhookUrl, secret: config.notificationWebhookSecret });
+  }
+  return createLogTransport();
+}
+export const PAYMENT_RECONCILER_INTERVAL_MS = 15_000;
 
 export interface JobRegistryDeps {
   db: Db;
+  clock: Clock;
   log: (message: string) => void;
   listEscrows: (params: ListEscrowsParams) => Promise<ListEscrowsResponse>;
   reconcilerConfigComplete: () => boolean;
@@ -97,6 +118,7 @@ export interface JobRegistryDeps {
   ttlKeeperEnabled?: () => boolean;
   /** One keeper pass (`chain/ttl-keeper.ts`). */
   runTtlKeeper?: () => Promise<void>;
+  purgeIntervalMs?: number;
   /** When set, reconcile only this booking instead of every open booking. */
   bookingId?: string;
   /** Skip the Trustless Work reconcile (breaker open, or min interval). */
@@ -107,6 +129,13 @@ export interface JobRegistryDeps {
   nativeContractId?: string;
   runEventWorker?: () => Promise<void>;
   runNativeReconciler?: () => Promise<void>;
+  notificationIntervalMs?: number;
+  /** Issue #278: where notifications are delivered (default: the signed
+   * webhook when configured, otherwise the log). */
+  notificationTransport?: NotificationTransport;
+  paymentReconcilerIntervalMs?: number;
+  paymentReconcilerDeps?: Pick<PaymentReconcilerDeps, "getTransaction" | "resolveUsdcAsset">;
+  runPaymentReconciler?: () => Promise<void>;
 }
 
 function definition(name: JobName, intervalMs: number, timeoutMs: number, run: JobDefinition["run"]): JobDefinition {
@@ -126,7 +155,7 @@ function definition(name: JobName, intervalMs: number, timeoutMs: number, run: J
  * while its config is incomplete), the hold-expiry double-sale sweep, and
  * the anchor poll for open deposits and cash-outs. */
 export function buildJobRegistry(deps: JobRegistryDeps): JobDefinition[] {
-  const { db, log } = deps;
+  const { db, clock, log } = deps;
   let warnedConfigIncomplete = false;
 
   const reconciler = definition("reconciler", deps.reconcilerIntervalMs ?? RECONCILER_INTERVAL_MS, 60_000, async (context) => {
@@ -149,6 +178,7 @@ export function buildJobRegistry(deps: JobRegistryDeps): JobDefinition[] {
     }
     const result = await runReconcilerOnce({
       db,
+      clock,
       // The reconciler reads every page from Trustless Work before it
       // writes anything, so checking the lease after each read stops a
       // run that lost its lease before its first write.
@@ -174,15 +204,17 @@ export function buildJobRegistry(deps: JobRegistryDeps): JobDefinition[] {
   const holdExpiry = definition("hold-expiry", deps.holdExpiryIntervalMs ?? HOLD_EXPIRY_INTERVAL_MS, 30_000, (context) => {
     context.assertNotStopping();
     context.assertLease();
-    expireHolds(db, Math.floor(Date.now() / 1000), log);
-    revokeIdlePactlySessions(db);
+    const nowSeconds = clock.nowSeconds();
+    expireHolds(db, nowSeconds, log);
+    revokeIdlePactlySessions(db, clock.nowMs());
     purgeRotatedRenewals(db);
-    purgeExpiredIdempotencyResponses(db);
+    purgeExpiredIdempotencyResponses(db, nowSeconds);
   });
 
   const anchorPoll = definition("anchor-poll", deps.anchorPollIntervalMs ?? ANCHOR_POLL_INTERVAL_MS, 60_000, async (context) => {
     context.assertLease();
     await pollAnchorTransfersOnce(db, {
+      clock,
       ...(deps.anchorFetch ? { fetchImpl: deps.anchorFetch } : {}),
       ...(deps.now ? { now: deps.now } : {}),
     });
@@ -230,5 +262,51 @@ export function buildJobRegistry(deps: JobRegistryDeps): JobDefinition[] {
     },
   );
 
-  return [reconciler, holdExpiry, anchorPoll, ttlKeeper, eventWorker, nativeReconciler];
+
+  const purge = definition("purge", deps.purgeIntervalMs ?? PURGE_INTERVAL_MS, 10 * 60_000, (context) => {
+    context.assertLease();
+    const result = runPurge(db, { nowMs: clock.nowMs() });
+    const rows = result.summaries.reduce((total, summary) => total + summary.rowsAffected, 0);
+    if (rows > 0) log(`[runner] purge tick: ${rows} rows purged/retention-cleared`);
+  });
+
+  const paymentReconciler = definition(
+    "payment-reconciler",
+    deps.paymentReconcilerIntervalMs ?? PAYMENT_RECONCILER_INTERVAL_MS,
+    60_000,
+    async (context) => {
+      context.assertLease();
+      if (deps.runPaymentReconciler) {
+        await deps.runPaymentReconciler();
+        return;
+      }
+      const summary = await reconcilePendingPaymentsOnce(db, {
+        ...(deps.paymentReconcilerDeps ?? {}),
+        now: Math.floor((deps.now?.() ?? clock.nowMs()) / 1000),
+        log,
+      });
+      if (summary.bookingsChecked + summary.cashOutsChecked > 0) {
+        log(
+          `[runner] payment-reconciler tick: bookings=${summary.bookingsChecked} cashOuts=${summary.cashOutsChecked} ` +
+            `confirmed=${summary.confirmed} failed=${summary.failed} released=${summary.released} pending=${summary.pending} ` +
+            `mismatched=${summary.mismatched} alreadySettled=${summary.alreadySettled}`,
+        );
+      }
+    },
+  );
+
+
+  // Issue #278: one instance at a time holds this lease, so a due
+  // notification is never claimed by two runners at once.
+  const notificationsJob = definition(
+    "notifications",
+    deps.notificationIntervalMs ?? NOTIFICATION_INTERVAL_MS,
+    60_000,
+    async (context) => {
+      context.assertLease();
+      await processNotifications(db, deps.notificationTransport ?? defaultNotificationTransport(), { log });
+    },
+  );
+
+  return [reconciler, holdExpiry, anchorPoll, ttlKeeper, eventWorker, nativeReconciler, purge, paymentReconciler, notificationsJob];
 }

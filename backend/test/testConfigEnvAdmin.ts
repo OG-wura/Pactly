@@ -26,6 +26,7 @@ const envFile = join(mkdtempSync(join(tmpdir(), "pactly-test-admin-config-")), "
 writeFileSync(
   envFile,
   [
+    "PACTLY_ENV=test",
     "BACKEND_PORT=3001",
     'STELLAR_NETWORK_PASSPHRASE="Test SDF Network ; September 2015"',
     "SOROBAN_RPC_URL=https://soroban-testnet.stellar.org",
@@ -38,6 +39,8 @@ writeFileSync(
     "TRUSTLESS_WORK_API_KEY=",
     "TRUSTLESS_WORK_PLATFORM_ID=",
     `TRUSTLESS_WORK_PLATFORM_ADDRESS=${DISPUTE_RESOLVER_ADMIN_WALLET}`,
+    "PACTLY_OUTBOUND_ALLOW_INSECURE_HTTP=true",
+    "PACTLY_OUTBOUND_ALLOW_PRIVATE_HOSTS=true",
     "DATABASE_PATH=./data/pactly-test-admin.db",
     "",
   ].join("\n"),

@@ -1,11 +1,13 @@
 import { useState } from "react";
+import { useSession } from "../../session/SessionProvider";
 import { Link } from "react-router";
 import { StorefrontIcon } from "@phosphor-icons/react";
 
 import { ApiError } from "../../api/client";
 import { useDepositWeekTotals, useOwnProviderProfile, useProviderBookings } from "../../api/hooks";
 import { BookingActions } from "../../components/BookingActions";
-import { BookingCard, BALANCE_STATE_LABEL } from "../../components/BookingCard";
+import { BookingCard, getBalanceStateLabel } from "../../components/BookingCard";
+import { useI18n } from "../../i18n/I18nProvider";
 import { Countdown } from "../../components/Countdown";
 import { DeclineHoldButton } from "../../components/DeclineHoldButton";
 import { PageMasthead } from "../../components/PageMasthead";
@@ -17,7 +19,7 @@ import { shortenStellarId, stellarExplorerContractUrl, stellarExplorerTransactio
 import { formatSlotDay, formatSlotTime } from "../../lib/time";
 import { shouldShowTrustlineWarning } from "../../lib/trustlineWarning";
 import { SignInPanel } from "../../components/SignInPanel";
-import { getSession, signOut, type Session } from "../../wallet";
+import { type Session } from "../../wallet";
 import type { ProviderBookingListItem } from "../../api/types";
 
 function ReleaseMailtoLink({
@@ -76,7 +78,8 @@ function canDeclineHold(booking: ProviderBookingListItem): boolean {
  * so there is exactly one source of truth for the list itself.
  */
 export function BookingsPage() {
-  const [session, setSession] = useState<Session | undefined>(() => getSession());
+  const { t } = useI18n();
+  const { session, setSession, signOut } = useSession();
 
   const bookingsQuery = useProviderBookings(session);
   const ownProfileQuery = useOwnProviderProfile(session);
@@ -129,10 +132,10 @@ export function BookingsPage() {
     );
   }
 
-  const bookings = bookingsQuery.data?.bookings ?? [];
+  const bookings = bookingsQuery.items;
   const active = bookings.filter((booking) => !booking.isExpiredHold);
   const expired = bookings.filter((booking) => booking.isExpiredHold);
-  const showTrustlineWarning = shouldShowTrustlineWarning(bookingsQuery.data?.trustline);
+  const showTrustlineWarning = shouldShowTrustlineWarning(bookingsQuery.trustline);
 
   return (
     <div className="page">
@@ -225,7 +228,7 @@ export function BookingsPage() {
                       )}
                     </td>
                     <td className="tabular-nums">
-                      <TryAmount amount={booking.balance.amount} /> · {BALANCE_STATE_LABEL[booking.balanceState]}
+                      <TryAmount amount={booking.balance.amount} /> · {getBalanceStateLabel(booking.balanceState, t)}
                       {/* Review follow-up: lives in this cell, not
                        * `BookingActions`'s own Actions column, which renders
                        * nothing once the booking leaves `locked` -- exactly
@@ -396,6 +399,19 @@ export function BookingsPage() {
             ))}
           </div>
         </details>
+      )}
+
+      {bookingsQuery.hasNextPage && (
+        <div style={{ marginTop: "var(--space-6)", display: "flex", justifyContent: "center" }}>
+          <button
+            type="button"
+            className="button-ghost"
+            disabled={bookingsQuery.isFetchingNextPage}
+            onClick={() => void bookingsQuery.fetchNextPage()}
+          >
+            {bookingsQuery.isFetchingNextPage ? "Loading more…" : "Load more"}
+          </button>
+        </div>
       )}
     </div>
   );
