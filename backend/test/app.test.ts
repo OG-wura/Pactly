@@ -14,14 +14,16 @@
  * expired-challenge 401 branch, and a replayed signed challenge.
  */
 import "./testConfigEnv.js";
+import { sessionJwt } from "./helpers.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
 import { Keypair, Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
 
-import { createApp, requirePactlyAuth, type Variables } from "../src/app.js";
+import { requirePactlyAuth, type Variables } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { config } from "../src/config.js";
-import { closeDatabase, openTestDatabase } from "./helpers.js";
+import { closeDatabase, openTestDatabase, type OpenDatabaseResult } from "./helpers.js";
 
 function signChallenge(challengeXdr: string, wallet: Keypair): string {
   const tx = TransactionBuilder.fromXdr(challengeXdr, config.stellarNetworkPassphrase) as Transaction;
@@ -32,10 +34,11 @@ function signChallenge(challengeXdr: string, wallet: Keypair): string {
 /** A throwaway app with one route behind `requirePactlyAuth` -- this
  * story's own middleware, exercised through Hono's real request pipeline.
  * No production route needs authorization yet (Epic 3/4's job), so there
- * is nothing to protect in `createApp()` itself; this is the same pattern
+ * is nothing to protect in `createTestApp()` itself; this is the same pattern
  * a later story's route will follow. */
-function createProtectedTestApp() {
+function createProtectedTestApp(db: OpenDatabaseResult["db"] = openTestDatabase().db) {
   const app = new Hono<{ Variables: Variables }>();
+  app.use("*", async (c, next) => { c.set("db", db); await next(); });
   app.get("/protected", requirePactlyAuth, (c) => c.json({ walletAddress: c.get("walletAddress") }));
   return app;
 }
@@ -43,7 +46,7 @@ function createProtectedTestApp() {
 test("POST /auth/challenge returns a challenge transaction for a valid public key", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const wallet = Keypair.random();
     const response = await app.request("/auth/challenge", {
       method: "POST",
@@ -63,7 +66,7 @@ test("POST /auth/challenge returns a challenge transaction for a valid public ke
 test("POST /auth/challenge rejects a missing publicKey with 400", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/auth/challenge", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -78,7 +81,7 @@ test("POST /auth/challenge rejects a missing publicKey with 400", async () => {
 test("POST /auth/challenge rejects a malformed publicKey with 400, not a stack trace", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/auth/challenge", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -95,7 +98,7 @@ test("POST /auth/challenge rejects a malformed publicKey with 400, not a stack t
 test("chain of custody over HTTP: challenge -> signed -> verified -> Pactly JWT usable against requirePactlyAuth", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const wallet = Keypair.random();
 
     const challengeResponse = await app.request("/auth/challenge", {
@@ -115,11 +118,14 @@ test("chain of custody over HTTP: challenge -> signed -> verified -> Pactly JWT 
     const verifyBody = (await verifyResponse.json()) as Record<string, unknown>;
     assert.equal(verifyBody.walletAddress, wallet.publicKey());
     assert.equal(typeof verifyBody.token, "string");
-    // The story's own manual check, as an assertion: only a Pactly JWT and
-    // the wallet address it names ever leave this endpoint.
-    assert.deepEqual(new Set(Object.keys(verifyBody)), new Set(["token", "walletAddress"]));
+    // Only the Pactly session (issue #237: JWT, renewal token, session id,
+    // expiry) and the wallet address it names ever leave this endpoint.
+    assert.deepEqual(
+      new Set(Object.keys(verifyBody)),
+      new Set(["token", "walletAddress", "renewalToken", "sessionId", "expiresAt"]),
+    );
 
-    const protectedApp = createProtectedTestApp();
+    const protectedApp = createProtectedTestApp(result.db);
     const protectedResponse = await protectedApp.request("/protected", {
       headers: { authorization: `Bearer ${verifyBody.token}` },
     });
@@ -134,7 +140,7 @@ test("chain of custody over HTTP: challenge -> signed -> verified -> Pactly JWT 
 test("POST /auth/verify rejects a challenge signed by the wrong wallet with 401", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const named = Keypair.random();
     const impostor = Keypair.random();
 
@@ -163,7 +169,7 @@ test("POST /auth/verify rejects an expired challenge with 401 challenge_expired,
   const result = openTestDatabase();
   try {
     t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const wallet = Keypair.random();
 
     const challengeResponse = await app.request("/auth/challenge", {
@@ -194,7 +200,7 @@ test("POST /auth/verify rejects an expired challenge with 401 challenge_expired,
 test("POST /auth/verify rejects a replayed signed challenge with 401 challenge_replayed", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const wallet = Keypair.random();
 
     const challengeResponse = await app.request("/auth/challenge", {
@@ -233,7 +239,7 @@ test("POST /auth/verify rejects a replayed signed challenge with 401 challenge_r
 test("POST /auth/verify rejects a missing transaction with 400", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/auth/verify", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -265,7 +271,7 @@ test("requirePactlyAuth accepts a lowercase 'bearer' scheme (RFC 7235 is case-in
   const protectedApp = createProtectedTestApp();
   const wallet = Keypair.random();
   const { issuePactlyJwt } = await import("../src/auth/challenge.js");
-  const token = await issuePactlyJwt(wallet.publicKey());
+  const token = await sessionJwt(wallet.publicKey());
 
   const response = await protectedApp.request("/protected", {
     headers: { authorization: `bearer ${token}` },
@@ -275,24 +281,97 @@ test("requirePactlyAuth accepts a lowercase 'bearer' scheme (RFC 7235 is case-in
   assert.equal(body.walletAddress, wallet.publicKey());
 });
 
-test("API responses include security headers and never send wildcard CORS", async () => {
+test("every response carries the API's security headers", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
-    const response = await app.request("/health");
-    assert.equal(response.status, 200);
-    
-    // AC1: Three security headers are always present
-    assert.equal(response.headers.get("X-Content-Type-Options"), "nosniff");
-    assert.equal(response.headers.get("Referrer-Policy"), "no-referrer");
-    assert.equal(response.headers.get("X-Frame-Options"), "DENY");
-    
-    // AC3: CORS origin is never wildcard
-    const corsOrigin = response.headers.get("Access-Control-Allow-Origin");
-    assert.notEqual(corsOrigin, "*", "CORS origin must not be wildcard");
-    // Either a specific origin or null/undefined, but never "*"
-    if (corsOrigin) {
-      assert.ok(corsOrigin.includes("://"), "CORS origin must be a specific URL if present");
+    const app = createTestApp(result.db);
+    for (const path of ["/health", "/no-such-route"]) {
+      const { headers } = await app.request(path);
+      assert.equal(headers.get("X-Content-Type-Options"), "nosniff");
+      assert.equal(headers.get("Referrer-Policy"), "no-referrer");
+      assert.equal(headers.get("X-Frame-Options"), "DENY");
+      assert.match(headers.get("Content-Security-Policy") ?? "", /^default-src 'none'; frame-ancestors 'none'/);
+      assert.equal(headers.get("Strict-Transport-Security"), null);
+    }
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("Strict-Transport-Security is sent over HTTPS, and a forwarded scheme counts only from a trusted proxy", async () => {
+  const result = openTestDatabase();
+  try {
+    const hsts = async (trustProxy: boolean, url: string, forwarded?: string) => {
+      const response = await createTestApp(result.db, { trustProxy }).request(url, {
+        headers: forwarded ? { "X-Forwarded-Proto": forwarded } : {},
+      });
+      return response.headers.has("Strict-Transport-Security");
+    };
+    assert.equal(await hsts(false, "https://api.example/health"), true);
+    assert.equal(await hsts(true, "http://api.example/health", "https"), true);
+    assert.equal(await hsts(false, "http://api.example/health", "https"), false);
+    assert.equal(await hsts(true, "http://api.example/health", "http"), false);
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+const corsHeaders = (response: Response) =>
+  [...response.headers.keys()].filter((name) => name.startsWith("access-control-"));
+
+test("only a listed origin gets CORS headers", async () => {
+  const result = openTestDatabase();
+  try {
+    const app = createTestApp(result.db, { allowedOrigins: ["https://app.example"] });
+    const allowed = await app.request("/health", { headers: { Origin: "https://app.example" } });
+    assert.equal(allowed.headers.get("Access-Control-Allow-Origin"), "https://app.example");
+    assert.equal(allowed.headers.get("Access-Control-Allow-Credentials"), null);
+    assert.match(allowed.headers.get("Vary") ?? "", /Origin/);
+
+    const refused = [
+      "https://evil.example",
+      "https://app.example.evil.example",
+      "https://vercel.app.evil.example",
+      "https://any.vercel.app",
+      "http://app.example",
+      "https://app.example:8443",
+      "http://localhost:5173",
+      "null",
+    ];
+    for (const origin of refused) {
+      const response = await app.request("/health", { headers: { Origin: origin } });
+      assert.equal(response.status, 200);
+      assert.deepEqual(corsHeaders(response), [], origin);
+      assert.match(response.headers.get("Vary") ?? "", /Origin/);
+    }
+    const missing = await app.request("/health");
+    assert.equal(missing.status, 200);
+    assert.deepEqual(corsHeaders(missing), []);
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("a preflight lists the API's own methods and headers, for a listed origin only", async () => {
+  const result = openTestDatabase();
+  try {
+    const app = createTestApp(result.db, { allowedOrigins: ["https://app.example"] });
+    const preflight = (origin: string, path: string) =>
+      app.request(path, { method: "OPTIONS", headers: { Origin: origin, "Access-Control-Request-Method": "POST" } });
+
+    for (const path of ["/bookings", "/no-such-route"]) {
+      const allowed = await preflight("https://app.example", path);
+      assert.equal(allowed.status, 204);
+      assert.equal(allowed.headers.get("Access-Control-Allow-Methods"), "GET,POST,PUT,PATCH,DELETE");
+      assert.equal(
+        allowed.headers.get("Access-Control-Allow-Headers")?.toLowerCase(),
+        "authorization,content-type,idempotency-key,x-pactly-assertion",
+      );
+      assert.equal(allowed.headers.get("X-Content-Type-Options"), "nosniff");
+
+      const refused = await preflight("https://evil.example", path);
+      assert.equal(refused.status, 404);
+      assert.deepEqual(corsHeaders(refused), []);
     }
   } finally {
     closeDatabase(result);
@@ -302,7 +381,7 @@ test("API responses include security headers and never send wildcard CORS", asyn
 test("Security headers are present on all routes including auth endpoints", async () => {
   const result = openTestDatabase();
   try {
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const wallet = Keypair.random();
     
     // Test on auth challenge endpoint

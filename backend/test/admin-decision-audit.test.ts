@@ -1,3 +1,4 @@
+import { sessionAssertion, sessionJwt } from "./helpers.js";
 /**
  * Admin decision audit (issue #14): approve/reject/resolve record audit rows,
  * failed decisions write nothing, and only admins can read the audit log.
@@ -8,12 +9,13 @@ import assert from "node:assert/strict";
 import { StrKey } from "@stellar/stellar-sdk";
 import { randomBytes } from "node:crypto";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issueMoneyAssertionToken } from "../src/auth/assertion.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { updateEscrowContractId, updateEscrowStateSync } from "../src/db/bookings.js";
 import { insertEscrowProcessedEventIfNew } from "../src/db/escrowProcessedEvents.js";
 import { countAdminDecisionAudit } from "../src/db/adminDecisionAudit.js";
+import { auditLog } from "../src/db/schema.js";
 import type { EscrowAdapter } from "../src/escrow/interface.js";
 import { DISPUTE_RESOLVER_ADMIN_WALLET, NON_RESOLVER_ADMIN_WALLET } from "./testConfigEnvAdmin.js";
 import { closeDatabase, openTestDatabase, seedBooking, seedCategory, USDC_READY_WALLET_DEPS } from "./helpers.js";
@@ -37,8 +39,8 @@ function validApplication(categoryId: string) {
 
 async function bearer(walletAddress: string): Promise<Record<string, string>> {
   return {
-    authorization: `Bearer ${await issuePactlyJwt(walletAddress)}`,
-    "x-pactly-assertion": await issueMoneyAssertionToken(walletAddress),
+    authorization: `Bearer ${await sessionJwt(walletAddress)}`,
+    "x-pactly-assertion": await sessionAssertion(walletAddress),
     "content-type": "application/json",
   };
 }
@@ -67,7 +69,7 @@ test("approving an application writes one audit row and a failed reject leaves t
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-audit-approve");
-    const app = createApp(result.db, {
+    const app = createTestApp(result.db, {
       escrowAdapter: noopEscrowAdapter(),
       usdcTrustlineDeps: USDC_READY_WALLET_DEPS,
     });
@@ -89,6 +91,8 @@ test("approving an application writes one audit row and a failed reject leaves t
     });
     assert.equal(approved.status, 200);
     assert.equal(await countAdminDecisionAudit(result.db), 1);
+    const chained = result.db.select().from(auditLog).all();
+    assert.deepEqual(chained.map((entry) => [entry.action, entry.targetId]), [["admin.approve-application", application.id]]);
 
     // The application is already decided; a reject without a reason must still
     // fail the decision (invalid/missing reason path is covered separately) and
@@ -112,6 +116,7 @@ test("approving an application writes one audit row and a failed reject leaves t
     });
     assert.equal(rejectedNoReason.status, 400);
     assert.equal(await countAdminDecisionAudit(result.db), 1);
+    assert.equal(result.db.select().from(auditLog).all().length, 1);
   } finally {
     closeDatabase(result);
   }
@@ -142,7 +147,7 @@ test("admin audit endpoint returns latest rows newest-first and blocks non-admin
       },
     } as EscrowAdapter;
 
-    const app = createApp(result.db, { escrowAdapter: adapter });
+    const app = createTestApp(result.db, { escrowAdapter: adapter });
     const resolver = await bearer(DISPUTE_RESOLVER_ADMIN_WALLET);
     const nonAdmin = await bearer(APPLICANT);
 
@@ -176,7 +181,7 @@ test("failed resolve does not write audit row", async () => {
   try {
     const bookingId = await seedBooking(result, { depositAmount: "5000000", cancelDeadline: 1_800_000_000 });
     // no contract/lifecycle/disputed evidence -> BOOKING_STATE, adapter never called, no audit
-    const app = createApp(result.db, { escrowAdapter: noopEscrowAdapter() });
+    const app = createTestApp(result.db, { escrowAdapter: noopEscrowAdapter() });
     const resolver = await bearer(DISPUTE_RESOLVER_ADMIN_WALLET);
 
     const response = await app.request(`/admin/bookings/${bookingId}/resolve`, {

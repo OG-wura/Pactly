@@ -10,10 +10,10 @@
 //! `create_booking` (Story 1.3) must reject a `cancel_deadline` further out than
 //! [`BUMP_LEDGERS`] worth of time from now.
 
-use soroban_sdk::{contracttype, Address, Env};
+use soroban_sdk::{contracttype, Address, Env, Map, Symbol, TryFromVal, Val};
 
 use crate::error::Error;
-use crate::types::{Booking, BookingId};
+use crate::types::{Booking, BookingId, BookingV0};
 
 /// The network's target ledger close time, in seconds.
 ///
@@ -40,10 +40,14 @@ pub const BUMP_THRESHOLD_LEDGERS: u32 = BUMP_LEDGERS - DAY_IN_LEDGERS;
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DataKey {
-    /// The contract administrator, written once by `initialize`.
+    /// The contract administrator, first written by `initialize`.
     Admin,
     /// One booking record, keyed by its caller-supplied 16-byte id.
     Booking(BookingId),
+    /// The address that can accept the next administrator role.
+    PendingAdmin,
+    /// Whether new deposits are temporarily disabled.
+    Paused,
 }
 
 /// Whether `initialize` has already run.
@@ -51,7 +55,7 @@ pub fn has_admin(env: &Env) -> bool {
     env.storage().persistent().has(&DataKey::Admin)
 }
 
-/// Store the administrator. Callers check [`has_admin`] first.
+/// Store the administrator. Authorization is checked by the caller.
 pub fn set_admin(env: &Env, admin: &Address) {
     let key = DataKey::Admin;
     env.storage().persistent().set(&key, admin);
@@ -66,6 +70,37 @@ pub fn get_admin(env: &Env) -> Result<Address, Error> {
         .persistent()
         .get(&DataKey::Admin)
         .ok_or(Error::NotInitialized)
+}
+
+/// Read a proposed administrator without changing storage.
+pub fn get_pending_admin(env: &Env) -> Option<Address> {
+    env.storage().persistent().get(&DataKey::PendingAdmin)
+}
+
+/// Create or replace the pending proposal.
+pub fn set_pending_admin(env: &Env, admin: &Address) {
+    let key = DataKey::PendingAdmin;
+    env.storage().persistent().set(&key, admin);
+    bump(env, &key);
+}
+
+/// Clear the pending proposal after acceptance or cancellation.
+pub fn clear_pending_admin(env: &Env) {
+    env.storage().persistent().remove(&DataKey::PendingAdmin);
+}
+
+/// An unset pause flag means the contract accepts new bookings.
+pub fn is_paused(env: &Env) -> bool {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Paused)
+        .unwrap_or(false)
+}
+
+pub fn set_paused(env: &Env, paused: bool) {
+    let key = DataKey::Paused;
+    env.storage().persistent().set(&key, &paused);
+    bump(env, &key);
 }
 
 /// Whether a booking is already stored under `booking_id`.
@@ -84,12 +119,33 @@ pub fn set_booking(env: &Env, booking_id: &BookingId, booking: &Booking) {
 
 /// Read a booking record. Does not write, so a view call stays read-only.
 ///
+/// Accepts both the current [`Booking`] layout and the pre-payer layout, which
+/// is lifted with `payer` and `refund_to` equal to `client`. A later write
+/// stores the current layout.
+///
 /// Returns [`Error::BookingNotFound`] when nothing is stored under `booking_id`.
 pub fn get_booking(env: &Env, booking_id: &BookingId) -> Result<Booking, Error> {
-    env.storage()
+    let raw: Val = env
+        .storage()
         .persistent()
         .get(&DataKey::Booking(booking_id.clone()))
-        .ok_or(Error::BookingNotFound)
+        .ok_or(Error::BookingNotFound)?;
+
+    // `Booking::try_from_val` panics on a map whose key count does not match
+    // the current layout, so the stored keys have to be inspected first.
+    // Entries written before `payer` and `refund_to` existed have neither key.
+    let map = Map::<Symbol, Val>::try_from_val(env, &raw)
+        .unwrap_or_else(|_| panic!("stored booking is not a map"));
+    if map.contains_key(Symbol::new(env, "payer")) {
+        let booking = Booking::try_from_val(env, &raw)
+            .unwrap_or_else(|_| panic!("stored booking is not the current layout"));
+        return Ok(booking);
+    }
+
+    let legacy = BookingV0::try_from_val(env, &raw).unwrap_or_else(|_| {
+        panic!("stored booking is neither the current nor the pre-payer layout")
+    });
+    Ok(Booking::from_v0(legacy))
 }
 
 /// Push a persistent entry's TTL out so an active booking is not archived.
@@ -97,4 +153,25 @@ fn bump(env: &Env, key: &DataKey) {
     env.storage()
         .persistent()
         .extend_ttl(key, BUMP_THRESHOLD_LEDGERS, BUMP_LEDGERS);
+}
+
+/// Permissionless TTL extension for one booking. Reads stay read-only;
+/// this is the write the backend keeper calls when an open booking is
+/// inside the expiry margin.
+pub fn extend_booking_ttl(env: &Env, booking_id: &BookingId) -> Result<(), Error> {
+    let key = DataKey::Booking(booking_id.clone());
+    if !env.storage().persistent().has(&key) {
+        return Err(Error::BookingNotFound);
+    }
+    bump(env, &key);
+    extend_instance(env);
+    Ok(())
+}
+
+/// Keep the contract instance itself from being archived. Instance TTL is
+/// independent of any one booking entry.
+pub fn extend_instance(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(BUMP_THRESHOLD_LEDGERS, BUMP_LEDGERS);
 }

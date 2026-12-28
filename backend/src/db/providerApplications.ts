@@ -1,5 +1,6 @@
-import { asc, desc, and, eq } from "drizzle-orm";
+import { asc, desc, and, eq, gt, or } from "drizzle-orm";
 
+import type { TimestampIdCursorKey } from "../http/pagination.js";
 import type { Db, DbOrTx } from "./client.js";
 import { providerApplications, type ProviderApplicationState } from "./schema.js";
 
@@ -54,6 +55,35 @@ export async function listPendingProviderApplications(db: Db): Promise<ProviderA
     .orderBy(asc(providerApplications.createdAt), asc(providerApplications.id));
 }
 
+/** Issue #332: bounded, cursor-paginated read of pending applications, oldest
+ * first (`created_at ASC, id ASC`). */
+export async function listPendingProviderApplicationsPage(
+  db: Db,
+  options: { limit: number; after?: TimestampIdCursorKey },
+): Promise<{ rows: ProviderApplicationRow[]; hasMore: boolean }> {
+  const { limit, after } = options;
+  const baseWhere = eq(providerApplications.state, "pending");
+  const whereClause = after
+    ? and(
+        baseWhere,
+        or(
+          gt(providerApplications.createdAt, after.ts),
+          and(eq(providerApplications.createdAt, after.ts), gt(providerApplications.id, after.id)),
+        ),
+      )
+    : baseWhere;
+
+  const rows = await db
+    .select()
+    .from(providerApplications)
+    .where(whereClause)
+    .orderBy(asc(providerApplications.createdAt), asc(providerApplications.id))
+    .limit(limit + 1);
+
+  const hasMore = rows.length > limit;
+  return { rows: hasMore ? rows.slice(0, limit) : rows, hasMore };
+}
+
 export interface ProviderApplicationEditValues {
   name: string;
   title: string;
@@ -85,11 +115,12 @@ export async function updatePendingProviderApplication(
 /** Sets (or, with `null`, clears) the admin-only note on a still-pending
  * application. Returns `false` when it was decided first or does not
  * exist, so a note can never be written onto a decided application. */
-export async function setPendingProviderApplicationAdminNote(db: Db, id: string, note: string | null): Promise<boolean> {
-  const result = await db
+export function setPendingProviderApplicationAdminNoteSync(db: DbOrTx, id: string, note: string | null): boolean {
+  const result = db
     .update(providerApplications)
     .set({ adminNote: note })
-    .where(and(eq(providerApplications.id, id), eq(providerApplications.state, "pending")));
+    .where(and(eq(providerApplications.id, id), eq(providerApplications.state, "pending")))
+    .run();
   return result.changes > 0;
 }
 

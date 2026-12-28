@@ -40,12 +40,24 @@
  * function's own doc comment below.
  */
 import { randomBytes } from "node:crypto";
-import { TransactionBuilder } from "@stellar/stellar-sdk";
-import { and, eq, gte, isNotNull, isNull, ne, or } from "drizzle-orm";
+import { Account, Asset, Keypair, TransactionBuilder, rpc } from "@stellar/stellar-sdk";
+import { and, eq, gte, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { logger } from "../observability/logger.js";
 
+import { systemClock, type Clock } from "../clock.js";
 import { config } from "../config.js";
+import {
+  decodeCursor,
+  encodeCursor,
+  isBookingAppointmentCursorKey,
+  isNullableTimestampIdCursorKey,
+  type BookingAppointmentCursorKey,
+  type PaginatedResult,
+  type PaginationParams,
+} from "../http/pagination.js";
 import { isWithinBookingWindow } from "./bookingWindow.js";
 import { defaultEscrowAdapter } from "../escrow/trustless-work/client.js";
+import { isTrustlessWorkUnavailable } from "../escrow/trustless-work/circuit.js";
 import {
   getEscrowLifecycle,
   getEscrowLifecycleForBookings,
@@ -61,40 +73,69 @@ import {
   getExpiredHoldForWalletAndSlot,
   getReconcilableBookings,
   countPendingHoldsForWallet,
-  deleteUnlockedHold,
+  deleteUnlockedHoldSync,
   insertBooking,
   insertBookingHoldIfSlotFree,
   listBookingRowsForClient,
+  listBookingRowsForClientPage,
   listBookingRowsForProvider,
+  listBookingRowsForProviderPage,
   listBookingRowsForProviderInRange,
   listPotentialDoubleSales,
+  countPotentialDoubleSales,
   listConflictingSlotBookings,
+  HOLD_DEPLOY_GRACE_SECONDS,
+  countUnloggedConflictingSlotBookings,
+  recordConflictWarningIfNewSync,
   clearUnsubmittedEscrowContractId,
   claimEscrowLock,
   releaseEscrowLock,
-  markBalancePaidCashIfUnpaid,
-  markBalancePaidPlatform,
+  markBalancePaidCashIfUnpaidSync,
+  markBalancePaidPlatformSync,
   markBookingArrived,
   markClientReminderShown,
-  declineBookingHold,
+  declineBookingHoldSync,
   markProviderReminderShown,
   setClientReminderSilenced,
-  recordDeploySubmission,
+    recordFundSubmission,
+  releaseLapsedHoldsSync,
+  MAX_PENDING_HOLDS_PER_WALLET,
+  recordDeploySubmissionSync,
   recordProviderCancellationCountedSync,
-  setEscrowActionSubmittedAt,
-  setBalancePaymentBuiltHash,
-  setEscrowActionTxHash,
+  setEscrowActionSubmittedAtSync,
+  setBalancePaymentBuiltHashSync,
+  setSwapQuoteSync,
+  clearSwapQuoteSync,
+  recordBalancePaymentSubmittedSync,
+  releaseBalancePaymentBuiltHashSync,
   setEscrowActionTxHashSync,
-  setEscrowFundTxHash,
-  setPendingDispute,
+  setEscrowFundTxHashSync,
+  setPendingDisputeSync,
+  clearPendingDisputeSync,
+  listStalePendingDisputesSync,
   updateBalanceState,
   updateClientEmail,
-  updateEscrowContractId,
+  updateEscrowContractIdSync,
   updateEscrowStateIfNotTerminalSync,
+  listOpenHoldsForClient,
   type BookingRow,
   type EscrowActionKind,
 } from "../db/bookings.js";
-import { correctInPersonBalanceOnce, updateIntakeAnswersWhileHold } from "../db/bookings.js";
+import {
+  expireBookingSeriesHoldsSync,
+  getBookingSeriesById,
+  insertBookingSeriesWithOccurrencesIfSlotsFree,
+  listSeriesOccurrences,
+  listTakenSlotIdsForSeries,
+  recordSeriesNativeLockSync,
+  type BookingSeriesRow,
+  type NewBookingSeries,
+  type NewSeriesOccurrence,
+  type SeriesOccurrenceRow,
+} from "../db/bookingSeries.js";
+import { createBookings, type ChainCallDeps, type CreateBookingsArgs, type CreateBookingsItem, type ContractCallResult } from "../chain/client.js";
+import { DEFAULT_PROVIDER_TIMEZONE, isValidTimeZone, weeklyOccurrenceStarts, zonedDateString } from "./timezone.js";
+import { correctInPersonBalanceOnceSync, updateIntakeAnswersWhileHold } from "../db/bookings.js";
 import {
   applyIntakeAnswerEdit,
   missingRequiredIntakeAnswers,
@@ -104,7 +145,8 @@ import {
   snapshotIntakeAnswers,
   type IntakeAnswer,
 } from "./intake.js";
-import { getSlotById, getSlotByProviderAndStart } from "../db/availabilitySlots.js";
+import { getSlotById, getSlotByProviderAndStart, listSlotsAtStart } from "../db/availabilitySlots.js";
+import { getStaffById, listAllStaffWallets, listStaffForProvider, type ShopStaffRow } from "../db/shopStaff.js";
 import { isDateClosed, utcDateFor } from "../db/closedDates.js";
 import {
   isSlotInsideBufferAfterLocked,
@@ -113,28 +155,60 @@ import {
 } from "./availability.js";
 import {
   getEscrowDisputeResolution,
+  getEscrowDisputeResolutionsForBookings,
   recordEscrowDisputeResolution,
   recordEscrowDisputeResolutionSync,
 } from "../db/escrowDisputeResolutions.js";
+import { listOpenAnomaliesForContract, recordSlotConflictSync } from "../db/escrowAnomalies.js";
 import { insertAdminDecisionAuditSync } from "../db/adminDecisionAudit.js";
 import { recordEscrowEventForBothParties } from "../db/escrowEvents.js";
+import { publishStreamEventSync } from "../http/stream.js";
+import { cancelBookingNotificationsSync, scheduleHoldExpiringSync } from "../notifications/bookingHooks.js";
 import { listContractDeployments, recordContractDeployment } from "../db/escrowContractDeployments.js";
-import { escrowDisputeOpenings, bookings } from "../db/schema.js";
-import { getEscrowDisputeOpening, getEscrowDisputeOpeningsForBookings, recordEscrowDisputeOpening } from "../db/escrowDisputeOpenings.js";
+import { type AuditRole, escrowDisputeOpenings, bookings } from "../db/schema.js";
+import { getEscrowDisputeOpening, getEscrowDisputeOpeningsForBookings, recordEscrowDisputeOpeningSync } from "../db/escrowDisputeOpenings.js";
 import { getProviderProfileById, getProviderProfileByWallet } from "../db/providerProfiles.js";
 import { getReviewByBookingId, getReviewsForBookings, toReviewView, type ReviewView } from "../db/reviews.js";
 import { computeDepositAmount, NotAProviderError, ProviderNotFoundError } from "./profile.js";
-import { requireUsdcTrustline, type UsdcTrustlineDeps } from "../anchor/trustline.js";
-import { resolveUsdcAsset, type ResolveUsdcAssetOptions, type UsdcAsset } from "../anchor/usdc.js";
+import { firmQuoteExpiresAt } from "./depositQuote.js";
+import { computeSuggestedOutcome } from "./disputePolicy.js";
+import { readClientUsdcHoldings, requireUsdcTrustline, type ClientUsdcHoldings, type UsdcTrustlineDeps } from "../anchor/trustline.js";
+import { FIAT_AMOUNT_DECIMALS, USDC_AMOUNT_DECIMALS, validatedDecimalAmount } from "../anchor/sep6-deposit.js";
 import {
+  claimWaitlistOfferSync,
+  expireWaitlistOffersSync,
+  liveWaitlistOfferForSlotSync,
+  matchWaitlistForFreedSlotSync,
+} from "./waitlist.js";
+import { resolveUsdcAsset, type ResolveUsdcAssetOptions, type UsdcAsset } from "../anchor/usdc.js";
+import { UsdcTrustlineMissingError } from "../anchor/errors.js";
+import {
+  PAYMENT_TIMEOUT_SECONDS,
   buildBalancePaymentTransaction,
+  lookupPaymentTransaction,
   submitBalancePaymentTransaction,
+  verifyPaymentTransactionOperations,
   type BuildPaymentDeps,
   type SubmitPaymentDeps,
+  type TransactionLookupDeps,
 } from "../payments/stellar.js";
-import { PaymentUnavailableError } from "../payments/errors.js";
-import type { Db } from "../db/client.js";
-import { BALANCE_STATES, type BalanceState, type DisputeOpenerRole, type DisputeOutcome, type DisputeReason } from "../db/schema.js";
+import { PaymentConfirmingError, PaymentFailedError, PaymentUnavailableError } from "../payments/errors.js";
+import {
+  assetKey,
+  buildSwapTransaction,
+  defaultLoadHorizonAccount,
+  defaultPathFinder,
+  quoteSwap,
+  spendableBalances,
+  type HorizonAccountBalances,
+  type SpendableAssetBalance,
+  type SwapPathFinder,
+  type SwapQuote,
+} from "../payments/swap.js";
+import { appendAuditEntrySync, auditedTransaction, type AuditAction, type AuditDetail } from "../db/auditLog.js";
+import { getBookingAllocation, insertFundLedgerSync } from "../db/fundLedger.js";
+import type { Db, DbOrTx } from "../db/client.js";
+import { BALANCE_STATES, type BalanceState, type DisputeOpenerRole, type DisputeOutcome, type DisputeReason, type EscrowState, type SeriesState } from "../db/schema.js";
 
 /** Pactly's only supported asset for now (PRD): the deposit's trustline
  * symbol every `lockDeposit` deploy names. Not yet a per-booking or
@@ -150,56 +224,6 @@ const DEPOSIT_ASSET_SYMBOL = "USDC";
  * actually enforce. */
 export function generateBookingId(): string {
   return randomBytes(16).toString("hex");
-}
-
-export interface CreateBookingHoldInput {
-  providerProfileId: string;
-  clientWalletAddress: string;
-  tokenAddress: string;
-  /** Integer string, smallest unit (AD-7). */
-  depositAmount: string;
-  /** Integer string, smallest unit (AD-7); defaults to `"0"`. */
-  balanceAmount?: string;
-  /** UTC epoch seconds. */
-  cancelDeadline: number;
-  /** Supply only for tests that need a deterministic id; a real caller
-   * lets this generate one (AD-13: the backend, not the client, mints
-   * `booking_id`). */
-  bookingId?: string;
-  /** Story 3.4: the slot this hold occupies, and the hold's own expiry.
-   * Optional so every pre-3.4 caller (existing tests, `seed/demo.ts`) still
-   * compiles unchanged; a real client-facing hold always goes through
-   * {@link holdSlot} below instead, which always sets both. */
-  slotId?: string;
-  holdExpiresAt?: number;
-}
-
-/**
- * Writes a booking's hold row (AD-13): before any chain call, so the
- * event worker has a row to mirror state onto once `locked` arrives.
- * Returns the booking id the caller (eventually, Epic 3's payment route)
- * passes to `lockDeposit`.
- *
- * This is the plain, unconditional insert -- it never checks whether a
- * slot is already held. `holdSlot` below is the real entry point a
- * `POST /bookings/hold` route uses; this function stays for tests and
- * seed data that just need a booking row to exist.
- */
-export async function createBookingHold(db: Db, input: CreateBookingHoldInput): Promise<string> {
-  const bookingId = input.bookingId ?? generateBookingId();
-  await insertBooking(db, {
-    id: bookingId,
-    providerProfileId: input.providerProfileId,
-    clientWalletAddress: input.clientWalletAddress,
-    tokenAddress: input.tokenAddress,
-    depositAmount: input.depositAmount,
-    balanceAmount: input.balanceAmount,
-    cancelDeadline: input.cancelDeadline,
-    slotId: input.slotId,
-    holdExpiresAt: input.holdExpiresAt,
-    createdAt: Date.now(),
-  });
-  return bookingId;
 }
 
 export function getBooking(db: Db, bookingId: string): Promise<BookingRow | undefined> {
@@ -393,9 +417,14 @@ export interface HoldSlotInput {
    * as `{ questionId: answer }`. Optional and allowed to be incomplete --
    * the lock, not the hold, refuses a blank required answer. */
   intakeAnswers?: unknown;
+  /** Issue #359: a staff member's id, or `"any"`/omitted for any available
+   * member (the shop's own calendar counts as one). */
+  staffId?: string;
 }
 
 export interface HoldSlotResult {
+  /** Issue #359: who the hold is with; null for the shop's own calendar. */
+  staff?: { id: string; displayName: string } | null;
   bookingId: string;
   holdExpiresAt: number;
   deposit: Money;
@@ -421,7 +450,9 @@ export interface HoldSlotResult {
 }
 
 export interface HoldSlotDeps {
-  /** Injectable clock (UTC epoch seconds) -- defaults to the real one. */
+  /** Injectable wall clock -- defaults to the composition root's clock. */
+  clock?: Clock;
+  /** Legacy UTC epoch seconds override -- prefer `clock`. */
   now?: number;
   /** Overrides how the USDC token address is resolved -- defaults to the
    * real, cached anchor lookup (`anchor/usdc.ts`). */
@@ -458,10 +489,9 @@ function dayRange(startsAt: number, tzOffsetMinutes = 0): { start: number; end: 
  * check this function's own single atomic insert statement decides, never
  * a separate read this function does first.
  */
-const MAX_PENDING_HOLDS_PER_WALLET = 3;
-
 export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps = {}): Promise<HoldSlotResult> {
-  const now = deps.now ?? Math.floor(Date.now() / 1000);
+  const clock = deps.clock ?? systemClock;
+  const now = deps.now ?? clock.nowSeconds();
   const resolveUsdc = deps.resolveUsdcAsset ?? resolveUsdcAsset;
 
   const profile = await getProviderProfileById(db, input.providerProfileId);
@@ -477,44 +507,67 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
   if (profile.bookingsPaused) {
     throw new BookingsPausedError();
   }
-  const slot = await getSlotByProviderAndStart(db, profile.id, input.slotStartsAt);
-  if (!slot || slot.startsAt <= now) {
+  // Issue #359: the slot rows a hold at this start could take: the one
+  // member's when a member was chosen, else every live calendar in order (the
+  // shop's own first). A shop with no staff has exactly one candidate.
+  const requestedMember = input.staffId && input.staffId !== "any" ? input.staffId : undefined;
+  const members = new Map<string, ShopStaffRow>();
+  let candidates = await listSlotsAtStart(db, profile.id, input.slotStartsAt);
+  for (const candidate of candidates) {
+    if (candidate.staffId) {
+      const member = await getStaffById(db, candidate.staffId);
+      if (member) members.set(member.id, member);
+    }
+  }
+  if (requestedMember !== undefined) {
+    candidates = candidates.filter((candidate) => candidate.staffId === requestedMember);
+  }
+  if (candidates.length === 0 || candidates[0]!.startsAt <= now) {
     throw new SlotUnavailableError();
   }
-  if (!isWithinBookingWindow(slot.startsAt, now, profile.maxBookingDaysAhead)) {
+  const firstStart = candidates[0]!.startsAt;
+  if (!isWithinBookingWindow(firstStart, now, profile.maxBookingDaysAhead, profile.timezone)) {
     throw new SlotUnavailableError();
   }
   // A one-off closure hides the slot from every list; refuse a direct post of
   // a stale start time too. The slot row itself is left alone, so reopening
   // the date makes it bookable again with no pattern edit.
-  if (await isDateClosed(db, profile.id, utcDateFor(slot.startsAt))) {
+  if (await isDateClosed(db, profile.id, utcDateFor(firstStart))) {
     throw new SlotUnavailableError();
   }
-
-  // Issue #36: a slot sooner than the shop's notice period cannot be held.
-  if (profile.minimumNoticeMinutes > 0) {
-    const minStartTime = now + profile.minimumNoticeMinutes * 60;
-    if (slot.startsAt < minStartTime) {
-      throw new SlotUnavailableError();
-    }
+  // A staff member's own wallet is not a client of their own shop.
+  if ((await listAllStaffWallets(db, profile.id)).includes(input.clientWalletAddress)) {
+    throw new ProviderSelfBookingError();
   }
 
-  // A slot inside the post-lock buffer is not offered -- refuse the hold the
-  // same way as an unknown/past slot so a stale deep-link cannot claim it.
-  if (profile.bufferMinutes > 0) {
-    const lockedStarts = await listLockedBookingStarts(db, profile.id);
-    const blocked = lockedStarts.some((lockedStartsAt) =>
-      isSlotInsideBufferAfterLocked(
-        input.slotStartsAt,
-        lockedStartsAt,
-        profile.sessionLengthMinutes,
-        profile.bufferMinutes,
-      ),
-    );
-    if (blocked) {
-      throw new SlotUnavailableError();
+  // Notice and buffer are per calendar: a member's own setting when set, else
+  // the shop's. A calendar that fails either is not a candidate.
+  const usable: typeof candidates = [];
+  for (const candidate of candidates) {
+    const member = candidate.staffId ? members.get(candidate.staffId) : undefined;
+    const notice = member?.minimumNoticeMinutes ?? profile.minimumNoticeMinutes;
+    // Issue #36: a slot sooner than the notice period cannot be held.
+    if (notice > 0 && candidate.startsAt < now + notice * 60) continue;
+    // A slot inside the post-lock buffer is not offered -- refuse the hold the
+    // same way as an unknown/past slot so a stale deep-link cannot claim it.
+    const buffer = member?.bufferMinutes ?? profile.bufferMinutes;
+    if (buffer > 0) {
+      const lockedStarts = await listLockedBookingStarts(db, profile.id, candidate.staffId);
+      const blocked = lockedStarts.some((lockedStartsAt) =>
+        isSlotInsideBufferAfterLocked(input.slotStartsAt, lockedStartsAt, profile.sessionLengthMinutes, buffer),
+      );
+      if (blocked) continue;
     }
+    usable.push(candidate);
   }
+  if (usable.length === 0) {
+    throw new SlotUnavailableError();
+  }
+  const staffOf = (slotStaffId: string | null) => {
+    const member = slotStaffId ? members.get(slotStaffId) : undefined;
+    return member ? { id: member.id, displayName: member.displayName } : null;
+  };
+  let slot = usable[0]!;
 
   const provider: BookingProviderSummary = { id: profile.id, displayName: profile.displayName, title: profile.title };
 
@@ -522,8 +575,16 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
   // actively holds gets that same booking back, not a spurious
   // `SLOT_TAKEN` -- a double-click, a retried request, or a reopened tab
   // are all the same wallet asking for what it already has.
-  const existing = await getActiveBookingForWalletAndSlot(db, slot.id, input.clientWalletAddress, now);
+  let existing: Awaited<ReturnType<typeof getActiveBookingForWalletAndSlot>>;
+  for (const candidate of usable) {
+    existing = await getActiveBookingForWalletAndSlot(db, candidate.id, input.clientWalletAddress, now);
+    if (existing) {
+      slot = candidate;
+      break;
+    }
+  }
   if (existing) {
+    claimWaitlistOfferSync(db, slot.id, input.clientWalletAddress);
     if (input.clientEmail !== undefined) {
       await updateClientEmail(db, existing.id, input.clientEmail);
     }
@@ -537,12 +598,20 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
       serverTime: now,
       provider,
       intakeAnswers: parseIntakeAnswers(existing.intakeAnswers),
+      staff: staffOf(slot.staffId),
       ...(existing.cancelDeadline <= now ? { freeCancellationEnded: true as const } : {}),
     };
   }
 
   if (!input.renewExpired) {
-    const expired = await getExpiredHoldForWalletAndSlot(db, slot.id, input.clientWalletAddress, now);
+    let expired: Awaited<ReturnType<typeof getExpiredHoldForWalletAndSlot>>;
+    for (const candidate of usable) {
+      expired = await getExpiredHoldForWalletAndSlot(db, candidate.id, input.clientWalletAddress, now);
+      if (expired) {
+        slot = candidate;
+        break;
+      }
+    }
     if (expired) {
       return {
         bookingId: expired.id,
@@ -554,9 +623,29 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
         serverTime: now,
         provider,
         intakeAnswers: parseIntakeAnswers(expired.intakeAnswers),
+        staff: staffOf(slot.staffId),
         isExpiredHold: true,
       };
     }
+  }
+
+  // Issue #265: a slot under a live waitlist offer is reserved for the
+  // matched client's first claim. Checking here (after retiring lapsed
+  // offers and passing them on) gives the same SLOT_TAKEN answer as a
+  // held slot; the atomic insert re-checks it in SQL for the race.
+  const liveOffer = liveWaitlistOfferForSlotSync(db, profile.id, slot.id, slot.startsAt, now);
+  if (liveOffer && liveOffer.clientWalletAddress !== input.clientWalletAddress) {
+    const { start, end } = dayRange(input.slotStartsAt, input.tzOffsetMinutes);
+    const sameDaySlots = await listOfferedSlotsInRange(
+      db,
+      profile.id,
+      start,
+      end,
+      profile.sessionLengthMinutes,
+      profile.bufferMinutes,
+      now,
+    );
+    throw new SlotTakenError(sameDaySlots.filter((startsAt) => startsAt !== input.slotStartsAt));
   }
 
   // Review follow-up: cap pending (unlocked) holds per wallet so one wallet
@@ -574,24 +663,35 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
   const holdExpiresAt = now + HOLD_DURATION_SECONDS;
   const intakeAnswers = snapshotIntakeAnswers(parseIntakeQuestions(profile.intakeQuestions), input.intakeAnswers);
 
-  const inserted = await insertBookingHoldIfSlotFree(
-    db,
-    {
-      id: bookingId,
-      providerProfileId: profile.id,
-      clientWalletAddress: input.clientWalletAddress,
-      clientEmail: input.clientEmail?.trim() || null,
-      tokenAddress: usdc.contractId,
-      depositAmount,
-      balanceAmount,
-      cancelDeadline,
-      slotId: slot.id,
-      holdExpiresAt,
-      intakeAnswers: serializeIntakeAnswers(intakeAnswers),
-      createdAt: Date.now(),
-    },
-    now,
-  );
+  // "Any available" claims a concrete calendar atomically: each candidate is
+  // taken (or refused) by one INSERT ... WHERE NOT EXISTS, so two clients can
+  // never both get the same person; the second simply gets the next one.
+  let inserted = false;
+  for (const candidate of usable) {
+    inserted = await insertBookingHoldIfSlotFree(
+      db,
+      {
+        id: bookingId,
+        providerProfileId: profile.id,
+        clientWalletAddress: input.clientWalletAddress,
+        clientEmail: input.clientEmail?.trim() || null,
+        tokenAddress: usdc.contractId,
+        depositAmount,
+        balanceAmount,
+        cancelDeadline,
+        slotId: candidate.id,
+        staffId: candidate.staffId,
+        holdExpiresAt,
+        intakeAnswers: serializeIntakeAnswers(intakeAnswers),
+        createdAt: clock.nowMs(),
+      },
+      now,
+    );
+    if (inserted) {
+      slot = candidate;
+      break;
+    }
+  }
 
   if (!inserted) {
     const { start, end } = dayRange(input.slotStartsAt, input.tzOffsetMinutes);
@@ -607,6 +707,13 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
     throw new SlotTakenError(sameDaySlots.filter((startsAt) => startsAt !== input.slotStartsAt));
   }
 
+  // Issue #265: holding the offered slot claims the offer.
+  claimWaitlistOfferSync(db, slot.id, input.clientWalletAddress);
+  db.transaction((tx) => {
+    scheduleHoldExpiringSync(tx, bookingId, holdExpiresAt, now);
+  });
+  publishStreamEventSync(db, bookingId, "hold_taken", { holdState: "held" });
+
   return {
     bookingId,
     holdExpiresAt,
@@ -617,9 +724,691 @@ export async function holdSlot(db: Db, input: HoldSlotInput, deps: HoldSlotDeps 
     serverTime: now,
     provider,
     intakeAnswers,
+    staff: staffOf(slot.staffId),
     ...(cancelDeadline <= now ? { freeCancellationEnded: true as const } : {}),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Issue #347: weekly booking series -- one hold for every occurrence, one
+// native `create_bookings` invocation at lock time.
+// ---------------------------------------------------------------------------
+
+/** The native contract's deadline horizon: 120 days of storage TTL minus the
+ * 30-day settlement margin (`contracts/escrow/src/lib.rs`). */
+export const MAX_CONTRACT_DEADLINE_AHEAD_SECONDS = 90 * 24 * 60 * 60;
+/** Mirrors the contract's `MAX_CREATE_BOOKINGS`; one native call locks the
+ * whole series. */
+export const MAX_SERIES_OCCURRENCES = 10;
+
+export type SeriesConflictReason =
+  | "past"
+  | "unavailable"
+  | "closed"
+  | "booking_window"
+  | "notice"
+  | "buffer"
+  | "deadline_horizon"
+  | "taken";
+
+export interface SeriesConflict {
+  startsAt: number;
+  /** Alias of `startsAt`, matching the single-hold input name. */
+  slotStartsAt: number;
+  /** UTC calendar date, the same key closed dates and slot listings use. */
+  date: string;
+  /** Calendar date in the shop's own zone. */
+  localDate: string;
+  reason: SeriesConflictReason;
+}
+
+/** A series is refused as a whole when any occurrence conflicts. `conflicts`
+ * and `dates` name every conflicting occurrence/date; nothing is inserted. */
+export class SeriesConflictError extends Error {
+  readonly code = "SERIES_CONFLICT";
+  readonly conflicts: SeriesConflict[];
+  readonly dates: string[];
+  /** Alias of `dates` for callers that name the property directly. */
+  readonly conflictingDates: string[];
+
+  constructor(conflicts: SeriesConflict[]) {
+    const ordered = [...conflicts].sort((a, b) => a.startsAt - b.startsAt);
+    const dates = [...new Set(ordered.map((conflict) => conflict.date))];
+    const named = ordered
+      .map((conflict) => `${conflict.date} (${conflict.reason.replace(/_/g, " ")})`)
+      .join(", ");
+    super(`This series cannot be held because of conflicting dates: ${named}.`);
+    this.name = "SeriesConflictError";
+    this.conflicts = ordered;
+    this.dates = dates;
+    this.conflictingDates = dates;
+  }
+}
+
+export class InvalidSeriesInputError extends Error {
+  readonly code = "INVALID_SERIES";
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidSeriesInputError";
+  }
+}
+
+export class SeriesTooLargeError extends Error {
+  readonly code = "SERIES_TOO_LARGE";
+  readonly occurrenceCount: number;
+  readonly max: number;
+  constructor(occurrenceCount: number, max: number) {
+    super(`A series can hold at most ${max} occurrences, got ${occurrenceCount}.`);
+    this.name = "SeriesTooLargeError";
+    this.occurrenceCount = occurrenceCount;
+    this.max = max;
+  }
+}
+
+export class SeriesNotFoundError extends Error {
+  readonly code = "SERIES_NOT_FOUND";
+  constructor(message = "No booking series exists with that id.") {
+    super(message);
+    this.name = "SeriesNotFoundError";
+  }
+}
+
+/** Trustless Work has no per-occurrence batch escrow, so a series lock is
+ * refused clearly instead of silently creating partial escrows. */
+export class SeriesLockUnsupportedError extends Error {
+  readonly code = "SERIES_LOCK_UNSUPPORTED";
+  constructor(
+    message = "Booking series lock is not supported on the Trustless Work path yet. No escrows were created; a series can only be locked on the native contract path.",
+  ) {
+    super(message);
+    this.name = "SeriesLockUnsupportedError";
+  }
+}
+
+export class SeriesLockConfigError extends Error {
+  readonly code = "SERIES_LOCK_UNAVAILABLE";
+  constructor(message: string) {
+    super(message);
+    this.name = "SeriesLockConfigError";
+  }
+}
+
+export class SeriesLockSignerRequiredError extends Error {
+  readonly code = "SERIES_LOCK_SIGNER_REQUIRED";
+  constructor(message = "The client's own signature is required to lock a series on the native contract path.") {
+    super(message);
+    this.name = "SeriesLockSignerRequiredError";
+  }
+}
+
+export interface HoldSeriesInput {
+  providerProfileId?: string;
+  /** Accepted as an alias for `providerProfileId`. */
+  providerId?: string;
+  clientWalletAddress: string;
+  /** UTC epoch seconds of the first occurrence -- must match one of the
+   * provider's published slots exactly. */
+  slotStartsAt?: number;
+  /** Accepted as an alias for `slotStartsAt`. */
+  firstStartsAt?: number;
+  occurrenceCount?: number;
+  /** Accepted as an alias for `occurrenceCount`. */
+  weeks?: number;
+  /** Weekly interval in weeks; defaults to 1. */
+  intervalWeeks?: number;
+  clientEmail?: string | null;
+  intakeAnswers?: unknown;
+}
+
+export interface HoldSeriesDeps extends HoldSlotDeps {}
+
+export interface SeriesOccurrenceResult {
+  bookingId: string;
+  slotStartsAt: number;
+  /** Alias of `slotStartsAt`. */
+  startsAt: number;
+  holdExpiresAt: number;
+  deposit: Money;
+  balance: Money;
+  price: Money;
+  cancelDeadline: number;
+  state: "held";
+  escrowState: null;
+  balanceState: "unpaid";
+  freeCancellationEnded?: true;
+}
+
+export interface HoldSeriesResult {
+  seriesId: string;
+  id: string;
+  state: "held";
+  holdExpiresAt: number;
+  serverTime: number;
+  provider: BookingProviderSummary;
+  timezone: string;
+  intervalWeeks: number;
+  occurrenceCount: number;
+  firstStartsAt: number;
+  /** The same amounts each occurrence gets (one price rule for the shop). */
+  deposit: Money;
+  balance: Money;
+  price: Money;
+  intakeAnswers: IntakeAnswer[];
+  bookingIds: string[];
+  occurrences: SeriesOccurrenceResult[];
+}
+
+function makeSeriesConflict(
+  startsAt: number,
+  reason: SeriesConflictReason,
+  timeZone: string,
+): SeriesConflict {
+  return {
+    startsAt,
+    slotStartsAt: startsAt,
+    date: utcDateFor(startsAt),
+    localDate: zonedDateString(startsAt, timeZone),
+    reason,
+  };
+}
+
+/**
+ * `POST /bookings/series/hold`: resolves every weekly occurrence through the
+ * same checks `holdSlot` applies, then inserts the `booking_series` row and
+ * every occurrence booking in one transaction. Any conflict refuses the
+ * entire series and names every conflicting date. The whole series counts
+ * as one open hold against `MAX_PENDING_HOLDS_PER_WALLET`.
+ */
+export async function holdSeries(
+  db: Db,
+  input: HoldSeriesInput,
+  deps: HoldSeriesDeps = {},
+): Promise<HoldSeriesResult> {
+  const clock = deps.clock ?? systemClock;
+  const now = deps.now ?? clock.nowSeconds();
+  const resolveUsdc = deps.resolveUsdcAsset ?? resolveUsdcAsset;
+
+  const providerId = input.providerProfileId ?? input.providerId;
+  const firstStartsAt = input.slotStartsAt ?? input.firstStartsAt;
+  const occurrenceCount = input.occurrenceCount ?? input.weeks;
+  const intervalWeeks = input.intervalWeeks ?? 1;
+  if (typeof providerId !== "string" || providerId.trim() === "") {
+    throw new InvalidSeriesInputError("providerId is required.");
+  }
+  if (typeof firstStartsAt !== "number" || !Number.isInteger(firstStartsAt)) {
+    throw new InvalidSeriesInputError("slotStartsAt must be an integer number of epoch seconds.");
+  }
+  if (typeof occurrenceCount !== "number" || !Number.isInteger(occurrenceCount) || occurrenceCount < 1) {
+    throw new InvalidSeriesInputError("occurrenceCount must be a positive integer.");
+  }
+  if (occurrenceCount > MAX_SERIES_OCCURRENCES) {
+    throw new SeriesTooLargeError(occurrenceCount, MAX_SERIES_OCCURRENCES);
+  }
+  if (typeof intervalWeeks !== "number" || !Number.isInteger(intervalWeeks) || intervalWeeks < 1) {
+    throw new InvalidSeriesInputError("intervalWeeks must be a positive integer.");
+  }
+
+  const profile = await getProviderProfileById(db, providerId);
+  if (!profile || !profile.isApproved || profile.suspendedAt !== null) {
+    throw new ProviderNotFoundError();
+  }
+  if (profile.bookingsPaused) {
+    throw new BookingsPausedError();
+  }
+
+  const timezone = isValidTimeZone(profile.timezone) ? profile.timezone : DEFAULT_PROVIDER_TIMEZONE;
+  const occurrenceStarts = weeklyOccurrenceStarts(firstStartsAt, occurrenceCount, timezone, intervalWeeks);
+  const slots = await Promise.all(
+    occurrenceStarts.map((startsAt) => getSlotByProviderAndStart(db, profile.id, startsAt)),
+  );
+  const lockedStarts = profile.bufferMinutes > 0 ? await listLockedBookingStarts(db, profile.id) : [];
+
+  const conflicts: SeriesConflict[] = [];
+  const conflictReasons: Array<SeriesConflictReason | undefined> = [];
+  const closedDateCache = new Map<string, boolean>();
+  const isClosedUtcDate = async (date: string): Promise<boolean> => {
+    if (!closedDateCache.has(date)) {
+      closedDateCache.set(date, await isDateClosed(db, profile.id, date));
+    }
+    return closedDateCache.get(date)!;
+  };
+
+  const cancelDeadlines = occurrenceStarts.map(
+    (startsAt) => startsAt - profile.cancellationWindowHours * 3600,
+  );
+  for (let index = 0; index < occurrenceStarts.length; index += 1) {
+    const startsAt = occurrenceStarts[index]!;
+    const slot = slots[index];
+    const cancelDeadline = cancelDeadlines[index]!;
+    let reason: SeriesConflictReason | undefined;
+    if (startsAt <= now) reason = "past";
+    else if (!slot) reason = "unavailable";
+    else if (await isClosedUtcDate(utcDateFor(startsAt))) reason = "closed";
+    else if (!isWithinBookingWindow(startsAt, now, profile.maxBookingDaysAhead)) reason = "booking_window";
+    else if (
+      profile.minimumNoticeMinutes > 0 &&
+      startsAt < now + profile.minimumNoticeMinutes * 60
+    ) {
+      reason = "notice";
+    } else if (
+      profile.bufferMinutes > 0 &&
+      lockedStarts.some((lockedStartsAt) =>
+        isSlotInsideBufferAfterLocked(
+          startsAt,
+          lockedStartsAt,
+          profile.sessionLengthMinutes,
+          profile.bufferMinutes,
+        ),
+      )
+    ) {
+      reason = "buffer";
+    } else if (cancelDeadline > now + MAX_CONTRACT_DEADLINE_AHEAD_SECONDS) {
+      reason = "deadline_horizon";
+    }
+    conflictReasons[index] = reason;
+    if (reason) conflicts.push(makeSeriesConflict(startsAt, reason, timezone));
+  }
+
+  const slotIds = slots.flatMap((slot) => (slot ? [slot.id] : []));
+  const takenSlotIds = await listTakenSlotIdsForSeries(db, slotIds, now);
+  for (let index = 0; index < occurrenceStarts.length; index += 1) {
+    const slot = slots[index];
+    if (conflictReasons[index] === undefined && slot && takenSlotIds.has(slot.id)) {
+      conflictReasons[index] = "taken";
+      conflicts.push(makeSeriesConflict(occurrenceStarts[index]!, "taken", timezone));
+    }
+  }
+  if (conflicts.length > 0) {
+    throw new SeriesConflictError(conflicts);
+  }
+
+  // The cap counts the series as one hold, not one per occurrence.
+  const pendingHolds = await countPendingHoldsForWallet(db, input.clientWalletAddress, now);
+  if (pendingHolds >= MAX_PENDING_HOLDS_PER_WALLET) {
+    throw new TooManyHoldsError();
+  }
+
+  const usdc = await resolveUsdc();
+  const provider: BookingProviderSummary = {
+    id: profile.id,
+    displayName: profile.displayName,
+    title: profile.title,
+  };
+  const depositAmount = computeDepositAmount(profile.priceAmount, profile.depositRateBps);
+  const balanceAmount = (BigInt(profile.priceAmount) - BigInt(depositAmount)).toString();
+  const holdExpiresAt = now + HOLD_DURATION_SECONDS;
+  const intakeAnswers = snapshotIntakeAnswers(parseIntakeQuestions(profile.intakeQuestions), input.intakeAnswers);
+  const serializedIntakeAnswers = serializeIntakeAnswers(intakeAnswers);
+  const clientEmail = input.clientEmail?.trim() || null;
+  const seriesId = generateBookingId();
+  const createdAt = deps.clock ? deps.clock.nowMs() : deps.now !== undefined ? deps.now * 1000 : clock.nowMs();
+
+  const occurrenceBookings: NewSeriesOccurrence[] = occurrenceStarts.map((startsAt, index) => ({
+    id: generateBookingId(),
+    providerProfileId: profile.id,
+    clientWalletAddress: input.clientWalletAddress,
+    clientEmail,
+    tokenAddress: usdc.contractId,
+    depositAmount,
+    balanceAmount,
+    cancelDeadline: cancelDeadlines[index]!,
+    intakeAnswers: serializedIntakeAnswers,
+    slotId: slots[index]!.id,
+    holdExpiresAt,
+    createdAt,
+    seriesId,
+  }));
+  const series: NewBookingSeries = {
+    id: seriesId,
+    providerProfileId: profile.id,
+    clientWalletAddress: input.clientWalletAddress,
+    clientEmail,
+    timezone,
+    intervalWeeks,
+    occurrenceCount,
+    firstStartsAt,
+    state: "held",
+    holdExpiresAt,
+    createdAt,
+  };
+
+  const claim = await insertBookingSeriesWithOccurrencesIfSlotsFree(db, series, occurrenceBookings, now);
+  if (!claim.inserted) {
+    const snapshotsByStartsAt = new Map<number, string>();
+    occurrenceStarts.forEach((startsAt, index) => {
+      const slot = slots[index];
+      if (slot) snapshotsByStartsAt.set(startsAt, slot.id);
+    });
+    const raceConflicts = [...snapshotsByStartsAt.entries()]
+      .filter(([, slotId]) => claim.takenSlotIds.includes(slotId))
+      .map(([startsAt]) => makeSeriesConflict(startsAt, "taken", timezone));
+    throw new SeriesConflictError(raceConflicts);
+  }
+
+  return {
+    seriesId,
+    id: seriesId,
+    state: "held",
+    holdExpiresAt,
+    serverTime: now,
+    provider,
+    timezone,
+    intervalWeeks,
+    occurrenceCount,
+    firstStartsAt,
+    deposit: { amount: depositAmount, asset: ASSET },
+    balance: { amount: balanceAmount, asset: ASSET },
+    price: { amount: profile.priceAmount, asset: ASSET },
+    intakeAnswers,
+    bookingIds: occurrenceBookings.map((booking) => booking.id),
+    occurrences: occurrenceBookings.map((booking, index) => ({
+      bookingId: booking.id,
+      slotStartsAt: occurrenceStarts[index]!,
+      startsAt: occurrenceStarts[index]!,
+      holdExpiresAt,
+      deposit: { amount: depositAmount, asset: ASSET },
+      balance: { amount: balanceAmount, asset: ASSET },
+      price: { amount: profile.priceAmount, asset: ASSET },
+      cancelDeadline: booking.cancelDeadline,
+      state: "held" as const,
+      escrowState: null,
+      balanceState: "unpaid" as const,
+      ...(booking.cancelDeadline <= now ? { freeCancellationEnded: true as const } : {}),
+    })),
+  };
+}
+
+/** The public alias for a series hold. */
+export const holdBookingSeries = holdSeries;
+
+function deriveSeriesState(
+  series: BookingSeriesRow,
+  occurrences: SeriesOccurrenceRow[],
+  now: number,
+): SeriesState {
+  if (series.state === "cancelled") return "cancelled";
+  if (series.state === "locked") return "locked";
+  if (occurrences.some(({ booking }) => booking.escrowState !== null)) return "locked";
+  const allExpired = occurrences.length > 0 && occurrences.every(({ booking }) =>
+    booking.escrowState === null && (booking.holdExpiresAt === null || booking.holdExpiresAt < now),
+  );
+  if (allExpired) return "expired";
+  return series.state;
+}
+
+export interface SeriesOccurrenceView {
+  bookingId: string;
+  slotStartsAt: number;
+  /** Alias of `slotStartsAt`. */
+  startsAt: number;
+  state: EscrowState | "held" | "expired";
+  escrowState: EscrowState | null;
+  balanceState: BalanceState;
+  deposit: Money;
+  balance: Money;
+  price: Money;
+  cancelDeadline: number;
+  holdExpiresAt: number | null;
+  contractId: string | null;
+  isExpiredHold: boolean;
+  freeCancellationEnded?: true;
+}
+
+export interface BookingSeriesView {
+  id: string;
+  seriesId: string;
+  provider: BookingProviderSummary;
+  clientWalletAddress: string;
+  clientEmail: string | null;
+  timezone: string;
+  intervalWeeks: number;
+  occurrenceCount: number;
+  firstStartsAt: number;
+  state: SeriesState;
+  holdExpiresAt: number;
+  createdAt: number;
+  serverTime: number;
+  occurrences: SeriesOccurrenceView[];
+}
+
+/** `GET /bookings/series/:id`: the series and each occurrence's own state.
+ * The owning client or the series's shop may read it; anyone else gets the
+ * same not-found refusal as a missing series. */
+export async function getBookingSeries(
+  db: Db,
+  seriesId: string,
+  walletAddress?: string,
+  now: number = systemClock.nowSeconds(),
+): Promise<BookingSeriesView> {
+  const series = await getBookingSeriesById(db, seriesId);
+  if (!series) throw new SeriesNotFoundError();
+  const providerProfile = await getProviderProfileById(db, series.providerProfileId);
+  if (!providerProfile) throw new SeriesNotFoundError();
+  if (
+    walletAddress !== undefined &&
+    walletAddress !== series.clientWalletAddress &&
+    walletAddress !== providerProfile.walletAddress
+  ) {
+    throw new SeriesNotFoundError();
+  }
+  const occurrenceRows = await listSeriesOccurrences(db, seriesId);
+  const state = deriveSeriesState(series, occurrenceRows, now);
+  const occurrences: SeriesOccurrenceView[] = occurrenceRows.map(({ booking, slotStartsAt }) => {
+    const isExpiredHold =
+      booking.escrowState === null &&
+      booking.holdExpiresAt !== null &&
+      booking.holdExpiresAt < now;
+    const price = (BigInt(booking.depositAmount) + BigInt(booking.balanceAmount)).toString();
+    return {
+      bookingId: booking.id,
+      slotStartsAt,
+      startsAt: slotStartsAt,
+      state: booking.escrowState ?? (isExpiredHold ? "expired" : "held"),
+      escrowState: booking.escrowState,
+      balanceState: booking.balanceState,
+      deposit: { amount: booking.depositAmount, asset: ASSET },
+      balance: { amount: booking.balanceAmount, asset: ASSET },
+      price: { amount: price, asset: ASSET },
+      cancelDeadline: booking.cancelDeadline,
+      holdExpiresAt: booking.holdExpiresAt,
+      contractId: booking.escrowContractId,
+      isExpiredHold,
+      ...(booking.cancelDeadline <= now ? { freeCancellationEnded: true as const } : {}),
+    };
+  });
+  return {
+    id: series.id,
+    seriesId: series.id,
+    provider: {
+      id: providerProfile.id,
+      displayName: providerProfile.displayName,
+      title: providerProfile.title,
+    },
+    clientWalletAddress: series.clientWalletAddress,
+    clientEmail: series.clientEmail,
+    timezone: series.timezone,
+    intervalWeeks: series.intervalWeeks,
+    occurrenceCount: series.occurrenceCount,
+    firstStartsAt: series.firstStartsAt,
+    state,
+    holdExpiresAt: series.holdExpiresAt,
+    createdAt: series.createdAt,
+    serverTime: now,
+    occurrences,
+  };
+}
+
+export { getBookingSeries as getSeries, getBookingSeries as getBookingSeriesView };
+
+/** Builds the single `create_bookings` argument for every occurrence in a
+ * series (in occurrence order). */
+export function buildSeriesCreateBookingsArgs(
+  series: BookingSeriesRow,
+  occurrences: SeriesOccurrenceRow[],
+  professionalAddress: string,
+): CreateBookingsArgs {
+  return {
+    client: series.clientWalletAddress,
+    items: occurrences.map(({ booking }): CreateBookingsItem => ({
+      bookingId: booking.id,
+      professional: professionalAddress,
+      token: booking.tokenAddress,
+      amount: booking.depositAmount,
+      cancelDeadline: booking.cancelDeadline,
+    })),
+  };
+}
+
+export interface LockSeriesDeps {
+  clock?: Clock;
+  now?: number;
+  /** Overrides `config.escrowProvider` (tests). */
+  escrowProvider?: string;
+  nativeContractId?: string;
+  signer?: Keypair;
+  createBookings?: (
+    args: CreateBookingsArgs,
+    signer: Keypair,
+    overrides?: Partial<ChainCallDeps>,
+  ) => Promise<ContractCallResult>;
+  chainDeps?: Partial<ChainCallDeps>;
+}
+
+export interface LockSeriesResult {
+  seriesId: string;
+  id: string;
+  contractId: string;
+  txHash: string;
+  hash: string;
+  state: "locked";
+  bookingIds: string[];
+  items: CreateBookingsItem[];
+}
+
+/**
+ * Locks a held series with one native `create_bookings` invocation carrying
+ * every occurrence, signed once by the client. On Trustless Work the call is
+ * refused with `SERIES_LOCK_UNSUPPORTED` before any escrow is created. The
+ * occurrence rows receive the shared contract id and deploy evidence, while
+ * each occurrence's own `escrow_state` remains for the event worker/native
+ * reconciler to confirm from its `Locked` event.
+ */
+export async function lockSeries(
+  db: Db,
+  seriesId: string,
+  clientWalletAddress: string,
+  deps: LockSeriesDeps = {},
+): Promise<LockSeriesResult> {
+  const clock = deps.clock ?? systemClock;
+  const now = deps.now ?? clock.nowSeconds();
+  const series = await getBookingSeriesById(db, seriesId);
+  if (!series || series.clientWalletAddress !== clientWalletAddress) {
+    throw new SeriesNotFoundError();
+  }
+
+  const escrowProvider = deps.escrowProvider ?? config.escrowProvider;
+  if (escrowProvider !== "native") {
+    throw new SeriesLockUnsupportedError();
+  }
+
+  if (series.state === "expired" || (series.state === "held" && series.holdExpiresAt < now)) {
+    throw new BookingHoldExpiredError("This series hold has expired. The slots may already be taken again.");
+  }
+  if (series.state !== "held") {
+    throw new BookingEscrowStateError(
+      `Series "${seriesId}" is "${series.state}" and cannot be locked again`,
+    );
+  }
+
+  const profile = await getProviderProfileById(db, series.providerProfileId);
+  if (!profile) throw new ProviderNotFoundError();
+  if (profile.suspendedAt !== null) {
+    throw new BookingEscrowStateError(`Provider for series "${seriesId}" is suspended; no new lock can be created.`);
+  }
+
+  const occurrences = await listSeriesOccurrences(db, seriesId);
+  if (occurrences.length !== series.occurrenceCount) {
+    throw new BookingEscrowStateError(`Series "${seriesId}" is missing one or more occurrences`);
+  }
+  const conflicts: SeriesConflict[] = [];
+  for (const { booking, slotStartsAt } of occurrences) {
+    if (booking.escrowState !== null) {
+      throw new BookingEscrowStateError(
+        `Booking "${booking.id}" already has escrow_state "${booking.escrowState}"; the series cannot be locked again`,
+      );
+    }
+    if (booking.escrowContractId !== null) {
+      throw new BookingEscrowStateError(`Booking "${booking.id}" already has a persisted escrow contractId`);
+    }
+    if (booking.declinedAt !== null) {
+      throw new BookingEscrowStateError(`Booking "${booking.id}" was declined by the shop`);
+    }
+    if (booking.holdExpiresAt !== null && booking.holdExpiresAt < now) {
+      throw new BookingHoldExpiredError("This series hold has expired. The slots may already be taken again.");
+    }
+    if (slotStartsAt <= now) {
+      throw new SlotInPastError(slotStartsAt, now);
+    }
+    const missingAnswers = missingRequiredIntakeAnswers(parseIntakeAnswers(booking.intakeAnswers));
+    if (missingAnswers.length > 0) {
+      throw new IntakeAnswersIncompleteError(missingAnswers);
+    }
+    if (booking.cancelDeadline > now + MAX_CONTRACT_DEADLINE_AHEAD_SECONDS) {
+      conflicts.push(makeSeriesConflict(slotStartsAt, "deadline_horizon", series.timezone));
+    }
+  }
+  if (conflicts.length > 0) throw new SeriesConflictError(conflicts);
+
+  const contractId = deps.nativeContractId ?? deps.chainDeps?.contractId ?? config.escrowContractId;
+  if (!contractId) {
+    throw new SeriesLockConfigError(
+      "ESCROW_CONTRACT_ID is not configured; no native series lock can be built.",
+    );
+  }
+  const args = buildSeriesCreateBookingsArgs(series, occurrences, profile.walletAddress);
+  const submit = deps.createBookings ?? createBookings;
+  const signer = deps.signer ?? (config.escrowOpsSecret ? Keypair.fromSecret(config.escrowOpsSecret) : undefined);
+  if (!signer && !deps.createBookings) {
+    throw new SeriesLockSignerRequiredError();
+  }
+  if (!deps.createBookings && signer && signer.publicKey() !== series.clientWalletAddress) {
+    throw new SeriesLockSignerRequiredError(
+      "The native series lock must be signed by the series client, not another account.",
+    );
+  }
+  const chainDeps: Partial<ChainCallDeps> = { ...(deps.chainDeps ?? {}), contractId };
+  const result = signer
+    ? await submit(args, signer, chainDeps)
+    : await (submit as unknown as (
+        args: CreateBookingsArgs,
+        signer: undefined,
+        overrides?: Partial<ChainCallDeps>,
+      ) => Promise<ContractCallResult>)(args, undefined, chainDeps);
+
+  const holdExpiresAt = now + HOLD_DURATION_SECONDS;
+  recordSeriesNativeLockSync(db, {
+    seriesId,
+    occurrenceIds: occurrences.map(({ booking }) => booking.id),
+    contractId,
+    txHash: result.hash,
+    holdExpiresAt,
+    now,
+  });
+
+  return {
+    seriesId,
+    id: seriesId,
+    contractId,
+    txHash: result.hash,
+    hash: result.hash,
+    state: "locked",
+    bookingIds: occurrences.map(({ booking }) => booking.id),
+    items: args.items,
+  };
+}
+
+/** The public alias for a series lock. */
+export const lockBookingSeries = lockSeries;
 
 export { ProviderNotFoundError };
 
@@ -696,7 +1485,10 @@ export class ShortDepositError extends Error {
     public readonly receivedAmount: string,
     public readonly requiredAmount: string,
     public readonly asset: string = "USDC",
-    message = "The anchor transfer did not credit enough to cover this booking's deposit.",
+    message = "The wallet does not hold enough USDC to cover this booking's deposit.",
+    public readonly fiatAmount?: string,
+    public readonly fiatAsset?: string,
+    public readonly creditedAmount?: string,
   ) {
     super(message);
     this.name = "ShortDepositError";
@@ -779,7 +1571,7 @@ async function requireProviderAddress(db: Db, booking: BookingRow): Promise<stri
 /** Refuses {@link BookingHoldExpiredError} once `holdExpiresAt` has passed
  * (`< now` strictly past; exactly at `holdExpiresAt` is still active) with
  * `escrowState` still `null`. A `null` `holdExpiresAt` (a booking inserted
- * before Story 3.4, or through the plain `createBookingHold` helper) never
+ * before Story 3.4, or through the plain hold helper in `testing/bookingHold.ts`) never
  * expires -- there is nothing to compare against. Once `escrowState` is set
  * (meaning the deposit has been reconciled by the reconciler) the hold is
  * moot, so this never fires for a booking past that point either. A
@@ -805,6 +1597,18 @@ function requireHoldNotDeclined(booking: BookingRow): void {
   }
 }
 
+/** Appends one step of `booking` to the audit chain, inside the transaction
+ * that records the step itself. */
+function auditBookingStep(
+  tx: DbOrTx,
+  bookingId: string,
+  actor: { wallet: string; role: AuditRole },
+  action: AuditAction,
+  extra: { txHash?: string; detail?: AuditDetail } = {},
+): void {
+  appendAuditEntrySync(tx, { actorWallet: actor.wallet, role: actor.role, action, target: { type: "booking", id: bookingId }, ...extra });
+}
+
 /**
  * A shop declines an unlocked hold on its own slot: the hold ends at once,
  * the slot is bookable again, and the client's views report it as declined.
@@ -818,19 +1622,48 @@ export async function declineHold(
   db: Db,
   bookingId: string,
   providerWalletAddress: string,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<void> {
   const booking = await getBookingForProvider(db, bookingId, providerWalletAddress);
-  const declined = await declineBookingHold(db, booking.id, now);
+  if (booking.escrowState !== null || booking.deploySubmittedAt !== null || booking.declinedAt !== null) {
+    throw new BookingEscrowStateError(
+      `Booking "${bookingId}" must be an unlocked hold to decline it (escrowState is "${booking.escrowState}")`,
+    );
+  }
+  const declined = auditedTransaction(db, (tx) => {
+    const changed = declineBookingHoldSync(tx, booking.id, now);
+    if (changed) auditBookingStep(tx, booking.id, { wallet: providerWalletAddress, role: "provider" }, "hold.declined");
+    return changed;
+  });
   if (!declined) {
     throw new BookingEscrowStateError(
       `Booking "${bookingId}" must be an unlocked hold to decline it (escrowState is "${booking.escrowState}")`,
     );
   }
+  // Issue #265: the freed slot is offered to the waitlist first.
+  if (booking.slotId) {
+    const slot = await getSlotById(db, booking.slotId);
+    if (slot) {
+      matchWaitlistForFreedSlotSync(
+        db,
+        {
+          providerProfileId: booking.providerProfileId,
+          slotId: slot.id,
+          slotStartsAt: slot.startsAt,
+          excludeWalletAddress: booking.clientWalletAddress,
+        },
+        now,
+      );
+    }
+  }
+  // declineBookingHold itself already emits the stream event and cancels
+  // pending notifications.
 }
 
 export interface LockDepositDeps {
-  /** Injectable clock (UTC epoch seconds) -- defaults to the real one. */
+  /** Injectable wall clock -- defaults to the composition root's clock. */
+  clock?: Clock;
+  /** Legacy UTC epoch seconds override -- prefer `clock`. */
   now?: number;
   /** An explicit request to discard the currently-persisted (never
    * submitted) deploy and build a fresh one -- the caller's own decision,
@@ -844,8 +1677,110 @@ export interface LockDepositDeps {
    * `resolveUsdcAsset` seam does; a test injects answers and never opens a
    * socket. */
   usdcTrustline?: UsdcTrustlineDeps;
+  /** Issue #251: injectable USDC balance in smallest units. When omitted,
+   * the lock reads the balance from the same account load as the trustline
+   * check. A test injects the figure and never opens a socket. */
+  readUsdcBalance?: (account: string) => Promise<string>;
   /** Issue #7: the SEP-38 quote id to persist on the booking at lock time. */
   anchorQuoteId?: string;
+}
+
+function smallestUnitsFromDecimal(value: string, decimals: number): bigint | undefined {
+  const valid = validatedDecimalAmount(value, decimals);
+  if (valid === undefined) return undefined;
+  const [whole = "0", fraction = ""] = valid.split(".");
+  return BigInt(whole) * 10n ** BigInt(decimals) + BigInt(fraction.padEnd(decimals, "0") || "0");
+}
+
+function integerSmallestUnits(value: string): bigint | undefined {
+  return /^\d+$/.test(value) ? BigInt(value) : undefined;
+}
+
+/** Trustline and balance from one account read. The older `hasTrustline`
+ * seam alone answers only the trustline question; the balance then has to
+ * come from `readUsdcBalance`. */
+async function readLockWallet(account: string, deps: LockDepositDeps): Promise<ClientUsdcHoldings> {
+  const trustline = deps.usdcTrustline ?? {};
+  let usdc: UsdcAsset;
+  try {
+    usdc = await (trustline.resolveUsdcAsset ?? resolveUsdcAsset)();
+  } catch (error) {
+    throw new PaymentUnavailableError(
+      `Could not resolve the anchor's USDC asset to check the wallet: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  let holdings: ClientUsdcHoldings;
+  if (trustline.loadAccount || !trustline.hasTrustline) {
+    holdings = await readClientUsdcHoldings(account, usdc.code, usdc.issuer, trustline);
+  } else {
+    const hasTrustline = await trustline.hasTrustline(account, usdc.code, usdc.issuer);
+    holdings = { hasTrustline, balanceSmallestUnits: hasTrustline ? "" : "0" };
+  }
+
+  if (deps.readUsdcBalance) {
+    try {
+      const balance = await deps.readUsdcBalance(account);
+      if (integerSmallestUnits(balance) === undefined) {
+        throw new PaymentUnavailableError("The USDC balance read returned an unreadable amount");
+      }
+      holdings = { ...holdings, balanceSmallestUnits: balance };
+    } catch (error) {
+      if (error instanceof PaymentUnavailableError) throw error;
+      throw new PaymentUnavailableError(
+        `Could not read the USDC balance: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  // A trustline answer without a balance leaves `balanceSmallestUnits`
+  // empty, which the comparison refuses as unavailable: never assumed funded.
+  return holdings;
+}
+
+async function requireDepositFunds(db: Db, booking: BookingRow, now: number, deps: LockDepositDeps): Promise<void> {
+  const holdings = await readLockWallet(booking.clientWalletAddress, deps);
+  if (!holdings.hasTrustline) {
+    throw new UsdcTrustlineMissingError(booking.clientWalletAddress);
+  }
+
+  const required = integerSmallestUnits(booking.depositAmount);
+  const balance = integerSmallestUnits(holdings.balanceSmallestUnits);
+  if (required === undefined || balance === undefined) {
+    throw new PaymentUnavailableError("The deposit amount could not be compared");
+  }
+
+  let reserved = 0n;
+  const openHolds = await listOpenHoldsForClient(db, booking.clientWalletAddress, now);
+  for (const hold of openHolds) {
+    if (hold.id === booking.id) continue;
+    const amount = integerSmallestUnits(hold.depositAmount);
+    if (amount !== undefined) reserved += amount;
+  }
+  const available = balance > reserved ? balance - reserved : 0n;
+
+  const fiatAmount = validatedDecimalAmount(booking.anchorDepositAmountIn, FIAT_AMOUNT_DECIMALS);
+  const fiatAsset = booking.anchorDepositAmountInAsset ?? undefined;
+  const creditedDecimal = booking.anchorDepositAmountOut
+    ? validatedDecimalAmount(booking.anchorDepositAmountOut, USDC_AMOUNT_DECIMALS)
+    : undefined;
+  const credited = creditedDecimal === undefined ? undefined : smallestUnitsFromDecimal(creditedDecimal, USDC_AMOUNT_DECIMALS);
+
+  if (available >= required) return;
+
+  const feeShort =
+    booking.anchorDepositStatus === "completed" && credited !== undefined && credited < required;
+  const message = feeShort
+    ? "The anchor transfer credited less USDC than this deposit needs. You can top up the difference."
+    : "The wallet does not hold enough USDC to cover this booking's deposit.";
+  throw new ShortDepositError(
+    available.toString(),
+    booking.depositAmount,
+    DEPOSIT_ASSET_SYMBOL,
+    message,
+    fiatAmount,
+    fiatAsset,
+    credited === undefined ? undefined : credited.toString(),
+  );
 }
 
 /**
@@ -916,8 +1851,14 @@ export async function lockDeposit(
   adapter: EscrowAdapter = defaultEscrowAdapter,
   deps: LockDepositDeps = {},
 ): Promise<LockDepositResult> {
-  const now = deps.now ?? Math.floor(Date.now() / 1000);
+  const now = deps.now ?? (deps.clock ?? systemClock).nowSeconds();
   const booking = await requireBooking(db, bookingId);
+  if (booking.seriesId !== null) {
+    // Issue #347: a series occurrence may not be locked one escrow at a time
+    // on the per-booking Trustless Work path -- that would create partial
+    // series escrows. The series route handles the native batch lock.
+    throw new SeriesLockUnsupportedError();
+  }
   if (booking.escrowState !== null) {
     throw new BookingEscrowStateError(`Booking "${bookingId}" already has escrow_state "${booking.escrowState}"; lockDeposit cannot run again`);
   }
@@ -932,24 +1873,6 @@ export async function lockDeposit(
   const missingAnswers = missingRequiredIntakeAnswers(parseIntakeAnswers(booking.intakeAnswers));
   if (missingAnswers.length > 0) {
     throw new IntakeAnswersIncompleteError(missingAnswers);
-  }
-
-  // Issue #48: Validate that the anchor transfer credited enough to cover
-  // the deposit. A missing transfer (no anchorDepositId) is refused, as is
-  // a short amount. A null amountIn (transfer exists but credited nothing)
-  // is treated as "0" received. The asset uses the booking's depositAsset symbol.
-  if (!booking.anchorDepositId) {
-    throw new ShortDepositError("0", booking.depositAmount, DEPOSIT_ASSET_SYMBOL, "No anchor transfer was found for this booking.");
-  }
-  
-  const receivedAmount = booking.anchorDepositAmountIn ?? "0";
-  const requiredAmount = booking.depositAmount;
-  
-  const received = BigInt(receivedAmount);
-  const required = BigInt(requiredAmount);
-  
-  if (received < required) {
-    throw new ShortDepositError(receivedAmount, requiredAmount, DEPOSIT_ASSET_SYMBOL);
   }
 
   if (booking.escrowContractId !== null) {
@@ -986,12 +1909,11 @@ export async function lockDeposit(
 
   const providerAddress = await requireProviderAddress(db, booking);
 
-  // Issue #4: a deposit this deploy locks can only come back out of -- or
-  // ever into -- a wallet that can hold the asset at all, so a wallet that
-  // cannot would trap the money in its own escrow. Asked before the claim
-  // and before the adapter call, so a refusal costs no contract and leaves
-  // nothing in flight.
-  await requireUsdcTrustline(booking.clientWalletAddress, deps.usdcTrustline);
+  // Issue #251: one account read answers both the trustline requirement and
+  // the USDC balance. Sufficiency is that balance, never the fiat
+  // `amount_in` string, and a client who already holds the USDC can lock
+  // with no anchor transfer. A refusal costs no contract.
+  await requireDepositFunds(db, booking, now, deps);
 
   // Issue #6: take this booking's one in-flight first-deploy claim *before*
   // the adapter call, in one conditioned SQL write (`db/bookings.ts`'s
@@ -1031,7 +1953,28 @@ export async function lockDeposit(
     throw error;
   }
   try {
-    await updateEscrowContractId(db, bookingId, deployResult.contractId, deployResult.unsignedXdr, deployResult.txHash, deps.anchorQuoteId);
+    const existingAllocation = await getBookingAllocation(db, booking.clientWalletAddress, bookingId);
+    // Issue #253: the id of a reserved firm quote was issued by the anchor;
+    // the browser's value never replaces it.
+    const anchorQuoteId =
+      firmQuoteExpiresAt(booking) === undefined ? deps.anchorQuoteId : (booking.anchorQuoteId ?? undefined);
+    auditedTransaction(db, (tx) => {
+      updateEscrowContractIdSync(tx, bookingId, deployResult.contractId, deployResult.unsignedXdr, deployResult.txHash, anchorQuoteId);
+      if (!existingAllocation) {
+        insertFundLedgerSync(tx, {
+          walletAddress: booking.clientWalletAddress,
+          kind: "booking-allocation",
+          amount: booking.depositAmount,
+          bookingId,
+          withdrawalId: null,
+          createdAt: now,
+        });
+      }
+      auditBookingStep(tx, bookingId, { wallet: booking.clientWalletAddress, role: "client" }, "build.deploy", {
+        txHash: deployResult.txHash,
+        detail: { contractId: deployResult.contractId, amount: booking.depositAmount, asset: DEPOSIT_ASSET_SYMBOL },
+      });
+    });
   } catch (error) {
     await releaseEscrowLock(db, bookingId, claimToken);
     if (error instanceof TypeError) {
@@ -1064,6 +2007,7 @@ export async function lockDeposit(
 }
 
 export interface FundDepositDeps {
+  clock?: Clock;
   now?: number;
   /** Issue #5: asks the network whether one transaction hash has already
    * settled successfully. Only ever consulted for a fund transaction this
@@ -1126,7 +2070,7 @@ export async function fundDeposit(
   adapter: EscrowAdapter = defaultEscrowAdapter,
   deps: FundDepositDeps = {},
 ): Promise<UnsignedTransaction> {
-  const now = deps.now ?? Math.floor(Date.now() / 1000);
+  const now = deps.now ?? (deps.clock ?? systemClock).nowSeconds();
   const booking = await requireBooking(db, bookingId);
   if (!booking.escrowContractId || !booking.deploySubmittedAt) {
     throw new BookingEscrowStateError(
@@ -1137,8 +2081,8 @@ export async function fundDeposit(
     throw new BookingEscrowStateError(`Booking "${bookingId}" already has escrow_state "${booking.escrowState}"; cannot fund again`);
   }
   requireHoldNotDeclined(booking);
-  requireHoldNotExpired(booking, now);
   await requireSlotNotInPast(db, booking, now);
+  requireHoldNotExpired(booking, now);
 
   if (booking.escrowFundTxHash) {
     const reachedSuccess = deps.transactionReachedSuccess ?? ((txHash: string) => transactionReachedSuccess(txHash));
@@ -1152,12 +2096,72 @@ export async function fundDeposit(
     clientAddress: booking.clientWalletAddress,
     amount: booking.depositAmount,
   });
-  await setEscrowFundTxHash(db, bookingId, result.txHash);
+  auditedTransaction(db, (tx) => {
+    setEscrowFundTxHashSync(tx, bookingId, result.txHash);
+    auditBookingStep(tx, bookingId, { wallet: booking.clientWalletAddress, role: "client" }, "build.fund", {
+      txHash: result.txHash,
+      detail: { amount: booking.depositAmount, asset: DEPOSIT_ASSET_SYMBOL },
+    });
+  });
   return result;
 }
 
 export interface ResolveBookingDisputeResult extends UnsignedTransaction {
   outcome: DisputeOutcome;
+  /** Issue #245: both present only for a `"split"` outcome. */
+  clientAmount?: string;
+  providerAmount?: string;
+}
+
+/** Issue #245: the two sides of a split resolution, as integer strings in
+ * smallest units. They must sum to the booking's deposit. */
+export interface SplitResolutionAmounts {
+  clientAmount: string;
+  providerAmount: string;
+}
+
+/** Issue #245: a split's amounts are wrong (not integers, negative, both
+ * zero, or not summing to the deposit). Carries the field errors the route
+ * returns as-is. */
+export class InvalidSplitResolutionError extends Error {
+  constructor(
+    message: string,
+    readonly fields: Record<string, string>,
+  ) {
+    super(message);
+    this.name = "InvalidSplitResolutionError";
+  }
+}
+
+/** Validates a split against the booking's own deposit, in exact integer
+ * arithmetic. Throws {@link InvalidSplitResolutionError} with one entry per
+ * bad field. */
+function requireValidSplit(depositAmount: string, split: SplitResolutionAmounts): Required<SplitResolutionAmounts> {
+  const fields: Record<string, string> = {};
+  const isIntegerString = (value: unknown): value is string => typeof value === "string" && /^\d+$/.test(value);
+  if (!isIntegerString(split.clientAmount)) {
+    fields.clientAmount = "The client amount must be a non-negative integer string in smallest units.";
+  }
+  if (!isIntegerString(split.providerAmount)) {
+    fields.providerAmount = "The provider amount must be a non-negative integer string in smallest units.";
+  }
+  if (Object.keys(fields).length > 0) {
+    throw new InvalidSplitResolutionError("The split amounts are not valid amounts.", fields);
+  }
+  const clientAmount = split.clientAmount;
+  const providerAmount = split.providerAmount;
+  if (BigInt(clientAmount) + BigInt(providerAmount) !== BigInt(depositAmount)) {
+    throw new InvalidSplitResolutionError(
+      "The two split amounts must add up to the deposit exactly.",
+      { clientAmount: "The two amounts must add up to the deposit.", providerAmount: "The two amounts must add up to the deposit." },
+    );
+  }
+  if (BigInt(clientAmount) === 0n && BigInt(providerAmount) === 0n) {
+    throw new InvalidSplitResolutionError("A split must pay at least one side.", {
+      clientAmount: "A split must pay at least one side.",
+    });
+  }
+  return { clientAmount, providerAmount };
 }
 
 /**
@@ -1188,6 +2192,9 @@ export async function resolveBookingDispute(
   outcome: DisputeOutcome,
   adapter: EscrowAdapter = defaultEscrowAdapter,
   audit?: { adminWallet: string; reason?: string },
+  /** Issue #245: required for `outcome: "split"`, ignored otherwise. */
+  split?: SplitResolutionAmounts,
+  clock: Clock = systemClock,
 ): Promise<ResolveBookingDisputeResult> {
   const booking = await requireBooking(db, bookingId);
   // Issue #33: a second resolve returns the stored outcome and does not
@@ -1195,7 +2202,13 @@ export async function resolveBookingDispute(
   // by an earlier resolution is not re-resolved.
   const existing = await getEscrowDisputeResolution(db, bookingId);
   if (existing) {
-    return { unsignedXdr: "", txHash: existing.txHash, outcome: existing.outcome };
+    return {
+      unsignedXdr: "",
+      txHash: existing.txHash,
+      outcome: existing.outcome,
+      ...(existing.clientAmount !== null ? { clientAmount: existing.clientAmount } : {}),
+      ...(existing.providerAmount !== null ? { providerAmount: existing.providerAmount } : {}),
+    };
   }
   if (booking.escrowState !== "locked" || !booking.escrowContractId) {
     throw new BookingEscrowStateError(
@@ -1218,19 +2231,38 @@ export async function resolveBookingDispute(
     throw new BookingActionPendingError();
   }
   const providerAddress = await requireProviderAddress(db, booking);
-  const targetAddress = outcome === "refund-client" ? booking.clientWalletAddress : providerAddress;
+
+  // Issue #245: a split names both sides; the two full-amount outcomes name
+  // exactly one. A zero side is left out of the distribution list entirely
+  // (the adapter refuses a non-positive amount, and a zero side must behave
+  // exactly like the matching single-recipient outcome).
+  const splitAmounts = outcome === "split" ? requireValidSplit(booking.depositAmount, split ?? { clientAmount: "", providerAmount: "" }) : undefined;
+  const distributions =
+    splitAmounts === undefined
+      ? [
+          {
+            address: outcome === "refund-client" ? booking.clientWalletAddress : providerAddress,
+            amount: booking.depositAmount,
+          },
+        ]
+      : [
+          { address: booking.clientWalletAddress, amount: splitAmounts.clientAmount },
+          { address: providerAddress, amount: splitAmounts.providerAmount },
+        ].filter((distribution) => BigInt(distribution.amount) > 0n);
 
   const result = await adapter.resolveDispute({
     contractId: booking.escrowContractId,
-    distributions: [{ address: targetAddress, amount: booking.depositAmount }],
+    distributions,
   });
 
-  const decidedAt = Math.floor(Date.now() / 1000);
-  db.transaction((tx) => {
+  const decidedAt = clock.nowSeconds();
+  const decidedAtMs = clock.nowMs();
+  auditedTransaction(db, (tx) => {
     recordEscrowDisputeResolutionSync(tx, {
       bookingId,
       contractId: booking.escrowContractId as string,
       outcome,
+      ...(splitAmounts ? { clientAmount: splitAmounts.clientAmount, providerAmount: splitAmounts.providerAmount } : {}),
       txHash: result.txHash,
       decidedAt,
     });
@@ -1238,6 +2270,21 @@ export async function resolveBookingDispute(
     // so `submitSignedTransaction`'s hash-matching rule can check every
     // Story 3.6 action's hash from one row, without a second query.
     setEscrowActionTxHashSync(tx, bookingId, "resolve", result.txHash);
+    auditBookingStep(
+      tx,
+      bookingId,
+      { wallet: audit?.adminWallet ?? config.trustlessWorkPlatformAddress, role: "admin" },
+      "build.resolve",
+      {
+        txHash: result.txHash,
+        detail: {
+          outcome,
+          amount: booking.depositAmount,
+          asset: DEPOSIT_ASSET_SYMBOL,
+          ...(splitAmounts ? { clientAmount: splitAmounts.clientAmount, providerAmount: splitAmounts.providerAmount } : {}),
+        },
+      },
+    );
     if (audit) {
       const cleanReason = typeof audit.reason === "string" ? audit.reason.trim() : "";
       insertAdminDecisionAuditSync(tx, {
@@ -1245,12 +2292,12 @@ export async function resolveBookingDispute(
         action: "resolve-dispute",
         targetId: bookingId,
         reason: cleanReason.length > 0 ? cleanReason : null,
-        decidedAt: Date.now(),
+        decidedAt: decidedAtMs,
       });
     }
   });
 
-  return { ...result, outcome };
+  return { ...result, outcome, ...(splitAmounts ?? {}) };
 }
 
 /**
@@ -1271,7 +2318,7 @@ export async function withdrawDispute(
   db: Db,
   bookingId: string,
   walletAddress: string,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<{ bookingId: string; escrowState: "locked" | "disputed"; withdrawnAt: number | null }> {
   const booking = await requireBooking(db, bookingId);
   
@@ -1291,6 +2338,20 @@ export async function withdrawDispute(
   const storedEscrowState: string | null = booking.escrowState;
   // If the dispute is already resolved (escrowState is not "disputed"), reject withdrawal
   if (storedEscrowState !== "disputed") {
+    // Issue #247: a dispute is pending until the reconciler confirms it.
+    // Its opener may still withdraw it here, which clears the pending
+    // record and frees the booking for another action.
+    if (storedEscrowState === "locked" && booking.pendingDisputeReason !== null) {
+      if (booking.escrowResolveSubmittedAt !== null) {
+        throw new DisputeAlreadyResolvedError();
+      }
+      clearPendingDisputeSync(db, bookingId);
+      const pendingOpening = await getEscrowDisputeOpening(db, bookingId);
+      if (pendingOpening && pendingOpening.contractId === booking.escrowContractId) {
+        await db.update(escrowDisputeOpenings).set({ withdrawnAt: now }).where(eq(escrowDisputeOpenings.bookingId, bookingId));
+      }
+      return { bookingId, escrowState: "locked", withdrawnAt: now };
+    }
     // If it's already locked (previously withdrawn), this is a safe no-op
     if (storedEscrowState === "locked") {
       const opening = await getEscrowDisputeOpening(db, bookingId);
@@ -1380,7 +2441,10 @@ export async function completeAppointment(
     );
   }
   const result = await adapter.complete({ contractId: booking.escrowContractId, providerAddress: providerWalletAddress });
-  await setEscrowActionTxHash(db, bookingId, "complete", result.txHash);
+  auditedTransaction(db, (tx) => {
+    setEscrowActionTxHashSync(tx, bookingId, "complete", result.txHash);
+    auditBookingStep(tx, bookingId, { wallet: providerWalletAddress, role: "provider" }, "build.complete", { txHash: result.txHash });
+  });
   return result;
 }
 
@@ -1419,7 +2483,10 @@ export async function approveAppointment(
     );
   }
   const result = await adapter.approve({ contractId: booking.escrowContractId, clientAddress: clientWalletAddress });
-  await setEscrowActionTxHash(db, bookingId, "approve", result.txHash);
+  auditedTransaction(db, (tx) => {
+    setEscrowActionTxHashSync(tx, bookingId, "approve", result.txHash);
+    auditBookingStep(tx, bookingId, { wallet: clientWalletAddress, role: "client" }, "build.approve", { txHash: result.txHash });
+  });
   return result;
 }
 
@@ -1484,7 +2551,17 @@ export async function releaseDeposit(
     // `updateEscrowStateIfNotTerminalSync` is the reconciler's own writer:
     // this mirrors evidence the reconciler has already recorded, never
     // invents a chain transition (AD-1).
-    updateEscrowStateIfNotTerminalSync(db, bookingId, "released");
+    auditedTransaction(db, (tx) => {
+      if (updateEscrowStateIfNotTerminalSync(tx, bookingId, "released")) {
+        appendAuditEntrySync(tx, {
+          actorWallet: null,
+          role: "system",
+          action: "chain.released",
+          target: { type: "booking", id: bookingId },
+          detail: { contractId: lifecycle.contractId, escrowState: "released" },
+        });
+      }
+    });
     return { status: "applied", contractId: booking.escrowContractId };
   }
 
@@ -1504,7 +2581,10 @@ export async function releaseDeposit(
   // block this: the retry exists precisely for that in-flight case, and the
   // chain-applied check above is what refuses a retry after success.
   const result = await adapter.release({ contractId: booking.escrowContractId, providerAddress: providerWalletAddress });
-  await setEscrowActionTxHash(db, bookingId, "release", result.txHash);
+  auditedTransaction(db, (tx) => {
+    setEscrowActionTxHashSync(tx, bookingId, "release", result.txHash);
+    auditBookingStep(tx, bookingId, { wallet: providerWalletAddress, role: "provider" }, "build.release", { txHash: result.txHash });
+  });
   return { status: "ready", contractId: booking.escrowContractId, ...result };
 }
 
@@ -1537,19 +2617,7 @@ function isDisputeReasonAllowedForRole(reason: DisputeReason, role: "client" | "
  * (Story 3.6's own Boundaries: "The suggestion is guidance, never automatic"
  * applies doubly here, since there is no suggestion).
  */
-function computeSuggestedOutcome(reason: DisputeReason, booking: BookingRow, now: number): DisputeOutcome | undefined {
-  switch (reason) {
-    case "provider-cancel":
-    case "provider-no-show":
-      return "refund-client";
-    case "client-no-show":
-      return "pay-provider";
-    case "client-cancel":
-      return now <= booking.cancelDeadline ? "refund-client" : "pay-provider";
-    case "disagreement":
-      return undefined;
-  }
-}
+
 
 export interface OpenDisputeResult extends UnsignedTransaction {
   reason: DisputeReason;
@@ -1610,7 +2678,7 @@ export async function openDispute(
   walletAddress: string,
   reason: DisputeReason,
   adapter: EscrowAdapter = defaultEscrowAdapter,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
   /** Issue #22: a free-text note the opener attaches to the dispute (may be empty). */
   note: string = "",
   /** Issue #22: a SHA-256 hex evidence hash the opener attests to (64 lowercase hex chars, or ""). */
@@ -1660,7 +2728,13 @@ export async function openDispute(
   const result = await adapter.startDispute({ contractId: booking.escrowContractId, signerAddress: walletAddress, reason });
   const suggestedOutcome = computeSuggestedOutcome(reason, booking, now);
   const providerAddress = await requireProviderAddress(db, booking);
-  await setPendingDispute(db, bookingId, { txHash: result.txHash, reason, openerWallet: walletAddress, openerRole: role, note: trimmedNote || undefined, evidenceHash: evidenceHash || undefined });
+  auditedTransaction(db, (tx) => {
+    setPendingDisputeSync(tx, bookingId, { txHash: result.txHash, reason, openerWallet: walletAddress, openerRole: role, note: trimmedNote || undefined, evidenceHash: evidenceHash || undefined });
+    auditBookingStep(tx, bookingId, { wallet: walletAddress, role }, "build.dispute", {
+      txHash: result.txHash,
+      detail: { reasonCode: reason },
+    });
+  });
   // Issue #31: record a "dispute" event for both parties.
   await recordEscrowEventForBothParties(db, booking.id, booking.clientWalletAddress, providerAddress, "dispute", now);
   return { ...result, reason, suggestedOutcome, note: trimmedNote || undefined, evidenceHash: evidenceHash || undefined };
@@ -1735,7 +2809,14 @@ export async function listOpenDisputes(db: Db): Promise<AdminDisputeListItem[]> 
   const slots = await Promise.all(slotIds.map((id) => getSlotById(db, id)));
   const slotById = new Map(slots.filter((slot): slot is NonNullable<typeof slot> => Boolean(slot)).map((slot) => [slot.id, slot]));
 
-  return disputedBookings.map((booking) => {
+  // Issue #247: only a chain-confirmed opening belongs in this list. A
+  // submitted but unconfirmed dispute is shown separately (`listPendingDisputes`).
+  const confirmedBookings = disputedBookings.filter((booking) => {
+    const opening = openingByBooking.get(booking.id);
+    return opening === undefined || (opening.contractId === booking.escrowContractId && opening.confirmedAt !== null);
+  });
+
+  return confirmedBookings.map((booking) => {
     const opening = openingByBooking.get(booking.id);
     const matchesCurrentContract = opening !== undefined && opening.contractId === booking.escrowContractId;
     const profile = profileById.get(booking.providerProfileId);
@@ -1762,6 +2843,115 @@ export async function listOpenDisputes(db: Db): Promise<AdminDisputeListItem[]> 
   });
 }
 
+function compareOpenDisputes(
+  a: Pick<AdminDisputeListItem, "openedAt" | "bookingId">,
+  b: Pick<AdminDisputeListItem, "openedAt" | "bookingId">,
+): number {
+  if (a.openedAt !== null && b.openedAt !== null) {
+    if (a.openedAt !== b.openedAt) return b.openedAt - a.openedAt;
+    return a.bookingId.localeCompare(b.bookingId);
+  }
+  if (a.openedAt !== null) return -1;
+  if (b.openedAt !== null) return 1;
+  return a.bookingId.localeCompare(b.bookingId);
+}
+
+/** Issue #332: bounded, cursor-paginated read of open disputes, ordered by
+ * `openedAt DESC NULLS LAST, bookingId ASC`. */
+export async function listOpenDisputesPage(
+  db: Db,
+  pagination: PaginationParams,
+): Promise<PaginatedResult<AdminDisputeListItem>> {
+  const scope = "admin:disputes";
+  const after = pagination.cursor
+    ? decodeCursor(pagination.cursor, scope, isNullableTimestampIdCursorKey)
+    : undefined;
+
+  const all = await listOpenDisputes(db);
+  all.sort(compareOpenDisputes);
+
+  const filtered = after
+    ? all.filter((item) => {
+        if (after.ts !== null) {
+          if (item.openedAt === null) return true;
+          if (item.openedAt < after.ts) return true;
+          if (item.openedAt === after.ts) return item.bookingId > after.id;
+          return false;
+        }
+        return item.openedAt === null && item.bookingId > after.id;
+      })
+    : all;
+
+  const hasMore = filtered.length > pagination.limit;
+  const items = hasMore ? filtered.slice(0, pagination.limit) : filtered;
+  const last = items.at(-1);
+  const nextCursor =
+    hasMore && last
+      ? encodeCursor(scope, { ts: last.openedAt, id: last.bookingId })
+      : null;
+
+  return { items, nextCursor };
+}
+
+/** Issue #247: a dispute that was submitted but not yet confirmed on chain.
+ * Shown separately from the confirmed list, so an admin never treats a
+ * pending dispute as an open one. */
+export interface PendingDisputeListItem {
+  bookingId: string;
+  contractId: string;
+  openedByWallet: string;
+  openedByRole?: DisputeOpenerRole;
+  reason: DisputeReason;
+  amount: Money;
+  provider: BookingProviderSummary;
+  clientWalletAddress: string;
+  /** UTC epoch seconds. */
+  submittedAt: number;
+  pendingAction: EscrowActionKind | null;
+}
+
+export async function listPendingDisputes(db: Db): Promise<PendingDisputeListItem[]> {
+  const candidates = await getReconcilableBookings(db);
+  if (candidates.length === 0) return [];
+  const bookingIds = candidates.map((candidate) => candidate.booking.id);
+  const [lifecycles, openings] = await Promise.all([
+    getEscrowLifecycleForBookings(db, candidates.map((candidate) => candidate.booking)),
+    getEscrowDisputeOpeningsForBookings(db, bookingIds),
+  ]);
+  const pending = candidates.filter((candidate) => {
+    const booking = candidate.booking;
+    if (booking.pendingDisputeReason === null) return false;
+    const opening = openings.get(booking.id);
+    if (opening && opening.contractId === booking.escrowContractId && opening.confirmedAt !== null) return false;
+    return lifecycles.get(booking.id)?.action !== "disputed";
+  });
+  if (pending.length === 0) return [];
+
+  const providerIds = [...new Set(pending.map((candidate) => candidate.booking.providerProfileId))];
+  const profiles = await Promise.all(providerIds.map((id) => getProviderProfileById(db, id)));
+  const profileById = new Map(
+    profiles.filter((profile): profile is NonNullable<typeof profile> => Boolean(profile)).map((profile) => [profile.id, profile]),
+  );
+
+  return pending.map(({ booking }) => {
+    const profile = profileById.get(booking.providerProfileId);
+    return {
+      bookingId: booking.id,
+      contractId: booking.escrowContractId as string,
+      openedByWallet: booking.pendingDisputeOpenerWallet ?? "",
+      openedByRole: booking.pendingDisputeOpenerRole ?? undefined,
+      reason: booking.pendingDisputeReason as DisputeReason,
+      amount: { amount: booking.depositAmount, asset: ASSET },
+      provider: profile
+        ? { id: profile.id, displayName: profile.displayName, title: profile.title }
+        : { id: booking.providerProfileId, displayName: "", title: "" },
+      clientWalletAddress: booking.clientWalletAddress,
+      submittedAt: booking.escrowDisputeSubmittedAt ?? 0,
+      pendingAction: derivePendingAction(booking, "disputed"),
+    };
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Story 3.7: paying the balance before the session. Two independent paths,
 // entirely separate from every escrow write above (AD-3: neither ever
@@ -1781,6 +2971,15 @@ export class NothingToPayError extends Error {
   constructor(message = "There's nothing to pay -- this booking's balance is zero.") {
     super(message);
     this.name = "NothingToPayError";
+  }
+}
+
+/** Issue #257: thrown when a stored swap quote expired before its signed
+ * envelope was submitted. No funds moved; the client asks for a new quote. */
+export class SwapQuoteExpiredError extends Error {
+  constructor(message = "This swap quote has expired. Request a new quote to continue.") {
+    super(message);
+    this.name = "SwapQuoteExpiredError";
   }
 }
 
@@ -1834,6 +3033,7 @@ async function requireBalancePayable(db: Db, booking: BookingRow, now: number, a
 }
 
 export interface BuildBalancePaymentDeps extends BuildPaymentDeps {
+  clock?: Clock;
   now?: number;
   /** Overrides how the USDC asset is resolved -- defaults to the real,
    * cached anchor lookup (`anchor/usdc.ts`), same seam `holdSlot` already
@@ -1872,12 +3072,23 @@ export async function buildBalancePayment(
   clientWalletAddress: string,
   deps: BuildBalancePaymentDeps = {},
 ): Promise<BuildBalancePaymentResult> {
-  const now = deps.now ?? Math.floor(Date.now() / 1000);
+  const now = deps.now ?? (deps.clock ?? systemClock).nowSeconds();
   const resolveUsdc = deps.resolveUsdcAsset ?? resolveUsdcAsset;
   const booking = await getBookingForClient(db, bookingId, clientWalletAddress);
   await requireBalancePayable(db, booking, now, "pay it");
   if (booking.balanceAmount === "0") {
     throw new NothingToPayError();
+  }
+  if (booking.balancePaymentBuiltHash) {
+    const expiresAt = booking.balancePaymentBuiltExpiresAt;
+    if (expiresAt !== null && now < expiresAt) {
+      throw new PaymentConfirmingError(
+        "An earlier balance payment could still confirm on the network. Wait a few moments, then try again.",
+      );
+    }
+    // Its time bounds have passed and it was never confirmed: release it so
+    // this booking can be rebuilt.
+    await releaseBalancePaymentBuiltHashSync(db, bookingId);
   }
   const providerAddress = await requireProviderAddress(db, booking);
 
@@ -1912,8 +3123,359 @@ export async function buildBalancePayment(
       `Could not reach the Stellar network to build the balance payment: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  await setBalancePaymentBuiltHash(db, bookingId, built.txHash);
+  auditedTransaction(db, (tx) => {
+    setBalancePaymentBuiltHashSync(tx, bookingId, built.txHash, now + PAYMENT_TIMEOUT_SECONDS);
+    auditBookingStep(tx, bookingId, { wallet: clientWalletAddress, role: "client" }, "build.balance", {
+      txHash: built.txHash,
+      detail: { amount: booking.balanceAmount, asset: usdc.code },
+    });
+  });
   return { unsignedXdr: built.unsignedXdr };
+}
+
+/** Issue #257: the assets a client's account may use to fund a swap --
+ * native XLM plus every trustline it holds with a spendable balance. */
+export interface BuildSwapPaymentDeps {
+  now?: number;
+  /** Overrides how the USDC asset is resolved -- defaults to the real,
+   * cached anchor lookup (`anchor/usdc.ts`). */
+  resolveUsdcAsset?: (options?: ResolveUsdcAssetOptions) => Promise<UsdcAsset>;
+  /** Overrides how the source account (and its sequence number) is loaded
+   * -- defaults to the real Soroban RPC call. */
+  getAccount?: (publicKey: string) => Promise<Account>;
+  /** Overrides how the client's Horizon account balances are loaded -- used
+   * for minimum-reserve and open-offer (selling liability) accounting.
+   * Defaults to the configured Horizon server (`config.horizonUrl`). */
+  loadAccount?: (publicKey: string) => Promise<HorizonAccountBalances>;
+  /** The assets the client's account may send (native XLM plus its
+   * trustlines). Required so the strict-receive path search knows what to
+   * convert. */
+  sourceAssets?: Asset[];
+  /** Discovers strict-receive paths -- defaults to a real Horizon lookup
+   * (`payments/swap.ts`'s `defaultPathFinder`). Injected so tests never
+   * reach the network. */
+  findSwapPath?: SwapPathFinder;
+  /** Slippage ceiling in basis points. Defaults to the module's 0.5%. */
+  slippageBps?: number;
+  /** Quote validity in seconds. Defaults to five minutes. */
+  ttlSeconds?: number;
+}
+
+export interface BuildSwapPaymentResult {
+  /** The quoted swap -- the path, slippage-padded max send amount, and
+   * expiry -- stored on the booking before signing. */
+  quote: SwapQuote;
+  /** The unsigned strict-receive path payment XDR the client signs. */
+  unsignedXdr: string;
+}
+
+/** An asset the client holds that can be converted into the balance's USDC,
+ * with the amount needed. */
+export interface ConvertibleSwapAsset {
+  asset: { code: string; issuer: string | null; native: boolean };
+  /** Spendable amount on the account, smallest units (reserve and open
+   * offers already deducted). */
+  availableBalance: string;
+  /** Exact source amount Horizon quoted, smallest units. */
+  requiredAmount: string;
+  /** Slippage-padded maximum the client would send, smallest units. */
+  maxSendAmount: string;
+  path: Array<{ code: string; issuer: string | null }>;
+  expiresAt: number;
+}
+
+export interface ListConvertibleSwapAssetsResult {
+  destinationAsset: { code: string; issuer: string };
+  destinationAmount: string;
+  assets: ConvertibleSwapAsset[];
+}
+
+function assetView(asset: Asset): { code: string; issuer: string | null; native: boolean } {
+  return asset.isNative()
+    ? { code: "XLM", issuer: null, native: true }
+    : { code: asset.code, issuer: asset.issuer ?? null, native: false };
+}
+
+function pathAssetView(asset: Asset): { code: string; issuer: string | null } {
+  return asset.isNative() ? { code: "XLM", issuer: null } : { code: asset.code, issuer: asset.issuer ?? null };
+}
+
+/** Loads the client's spendable balances, wrapping Horizon failures as a
+ * retryable {@link PaymentUnavailableError}. */
+async function loadSpendableAssetBalances(
+  clientWalletAddress: string,
+  loadAccount: (publicKey: string) => Promise<HorizonAccountBalances>,
+): Promise<SpendableAssetBalance[]> {
+  let account: HorizonAccountBalances;
+  try {
+    account = await loadAccount(clientWalletAddress);
+  } catch (error) {
+    throw new PaymentUnavailableError(
+      `Could not reach Horizon to read the client's account balances: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  return spendableBalances(account);
+}
+
+/**
+ * `POST /bookings/:id/balance/swap`: quotes and builds a self-directed
+ * strict-receive path payment that converts an asset the client holds into
+ * USDC equal to the booking's missing balance. The quoted path, max send
+ * amount, expiry and built-envelope hash are stored on the booking
+ * (`swap_quote_path`, `swap_max_send_amount`, `swap_expires_at`,
+ * `swap_built_hash`) so the client can review them before signing. Spendable
+ * balances keep the native minimum reserve and open-offer selling
+ * liabilities back. Refused (typed {@link BookingEscrowStateError}) via
+ * {@link requireBalancePayable} unless the booking is locked with an unpaid
+ * balance and a not-yet-started appointment; refused (typed
+ * {@link NothingToPayError}) when the balance is `"0"`; refused (typed
+ * {@link PaymentUnavailableError}) when Horizon offers no affordable path
+ * for the pair. Amounts stay integer strings in smallest units end to end.
+ */
+export async function buildSwapPayment(
+  db: Db,
+  bookingId: string,
+  clientWalletAddress: string,
+  deps: BuildSwapPaymentDeps = {},
+): Promise<BuildSwapPaymentResult> {
+  const now = deps.now ?? systemClock.nowSeconds();
+  const resolveUsdc = deps.resolveUsdcAsset ?? resolveUsdcAsset;
+  const findSwapPath = deps.findSwapPath ?? defaultPathFinder();
+  const loadAccount = deps.loadAccount ?? defaultLoadHorizonAccount;
+  const sourceAssets = deps.sourceAssets;
+  if (!sourceAssets || sourceAssets.length === 0) {
+    throw new PaymentUnavailableError(
+      "A swap payment needs the assets the client's account may send (sourceAssets).",
+    );
+  }
+  const booking = await getBookingForClient(db, bookingId, clientWalletAddress);
+  await requireBalancePayable(db, booking, now, "pay it");
+  if (booking.balanceAmount === "0") {
+    throw new NothingToPayError();
+  }
+
+  let usdc: UsdcAsset;
+  try {
+    usdc = await resolveUsdc();
+  } catch (error) {
+    throw new PaymentUnavailableError(
+      `Could not resolve the anchor's USDC asset to build the swap payment: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const destinationAsset = new Asset(usdc.code, usdc.issuer);
+
+  const spendable = await loadSpendableAssetBalances(booking.clientWalletAddress, loadAccount);
+  const availableBalances: Record<string, string> = {};
+  for (const entry of spendable) {
+    availableBalances[assetKey(entry.asset)] = entry.available;
+  }
+  // Only assets the account can actually spend count: the reserve and open
+  // offers are already deducted, so an asset with nothing available is never
+  // offered for conversion.
+  const candidates = sourceAssets.filter((asset) => {
+    if (assetKey(asset) === assetKey(destinationAsset)) return false;
+    const available = availableBalances[assetKey(asset)];
+    return available !== undefined && BigInt(available) > 0n;
+  });
+  if (candidates.length === 0) {
+    throw new PaymentUnavailableError(
+      "Your account has no spendable asset that can be converted into USDC for this balance.",
+    );
+  }
+
+  let quote: SwapQuote | undefined;
+  try {
+    quote = await quoteSwap(
+      findSwapPath,
+      {
+        sourceAssets: candidates,
+        destinationAsset,
+        destinationAmount: booking.balanceAmount,
+        availableBalances,
+      },
+      { slippageBps: deps.slippageBps, ttlSeconds: deps.ttlSeconds },
+    );
+  } catch (error) {
+    if (error instanceof PaymentUnavailableError) {
+      throw error;
+    }
+    throw new PaymentUnavailableError(
+      `Could not reach Horizon to quote a swap path for the booking's balance: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (!quote) {
+    throw new PaymentUnavailableError(
+      `No swap path converts the client's spendable assets into USDC for the booking's balance of ${booking.balanceAmount}.`,
+    );
+  }
+
+  let built: { unsignedXdr: string; txHash: string; maxSendAmount: string };
+  try {
+    built = await buildSwapTransaction(
+      {
+        sourceAddress: booking.clientWalletAddress,
+        sendAsset: quote.sourceAsset,
+        destAsset: quote.destinationAsset,
+        destAmount: quote.destinationAmount,
+        quote,
+      },
+      { getAccount: deps.getAccount },
+    );
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw error;
+    }
+    throw new PaymentUnavailableError(
+      `Could not reach the Stellar network to build the swap payment: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  auditedTransaction(db, (tx) => {
+    setSwapQuoteSync(tx, bookingId, {
+      path: JSON.stringify({
+        sourceAsset: pathAssetView(quote.sourceAsset),
+        path: quote.path.map(pathAssetView),
+      }),
+      maxSendAmount: quote.maxSendAmount,
+      expiresAt: quote.expiresAt,
+      builtHash: built.txHash,
+    });
+    auditBookingStep(
+      tx,
+      bookingId,
+      { wallet: clientWalletAddress, role: "client" },
+      "build.balance",
+      { detail: { amount: booking.balanceAmount, asset: usdc.code, operations: ["pathPaymentStrictReceive"] } },
+    );
+  });
+  return { quote, unsignedXdr: built.unsignedXdr };
+}
+
+/**
+ * `GET /bookings/:id/balance/swap/convertible-assets`: lists the assets on
+ * the client's account that can be converted into the booking's missing USDC
+ * balance, with the amount each would need. Native XLM keeps the account's
+ * minimum reserve back and every asset subtracts open-offer selling
+ * liabilities; assets with nothing spendable (including a sponsored account
+ * with zero XLM) are never offered. A single immutable snapshot is returned;
+ * the build route re-quotes and stores the quote the client signs.
+ */
+export async function listConvertibleSwapAssets(
+  db: Db,
+  bookingId: string,
+  clientWalletAddress: string,
+  deps: Omit<BuildSwapPaymentDeps, "sourceAssets"> = {},
+): Promise<ListConvertibleSwapAssetsResult> {
+  const now = deps.now ?? systemClock.nowSeconds();
+  const resolveUsdc = deps.resolveUsdcAsset ?? resolveUsdcAsset;
+  const findSwapPath = deps.findSwapPath ?? defaultPathFinder();
+  const loadAccount = deps.loadAccount ?? defaultLoadHorizonAccount;
+  const booking = await getBookingForClient(db, bookingId, clientWalletAddress);
+  await requireBalancePayable(db, booking, now, "pay it");
+  if (booking.balanceAmount === "0") {
+    throw new NothingToPayError();
+  }
+
+  let usdc: UsdcAsset;
+  try {
+    usdc = await resolveUsdc();
+  } catch (error) {
+    throw new PaymentUnavailableError(
+      `Could not resolve the anchor's USDC asset to list convertible assets: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const destinationAsset = new Asset(usdc.code, usdc.issuer);
+  const spendable = await loadSpendableAssetBalances(booking.clientWalletAddress, loadAccount);
+  const assets: ConvertibleSwapAsset[] = [];
+  for (const entry of spendable) {
+    if (assetKey(entry.asset) === assetKey(destinationAsset)) continue;
+    if (BigInt(entry.available) <= 0n) continue;
+    const availableBalances = { [assetKey(entry.asset)]: entry.available };
+    const quote = await quoteSwap(
+      findSwapPath,
+      {
+        sourceAssets: [entry.asset],
+        destinationAsset,
+        destinationAmount: booking.balanceAmount,
+        availableBalances,
+      },
+      { slippageBps: deps.slippageBps, ttlSeconds: deps.ttlSeconds },
+    );
+    if (!quote) continue;
+    assets.push({
+      asset: assetView(quote.sourceAsset),
+      availableBalance: entry.available,
+      requiredAmount: quote.sourceAmount,
+      maxSendAmount: quote.maxSendAmount,
+      path: quote.path.map(pathAssetView),
+      expiresAt: quote.expiresAt,
+    });
+  }
+  return {
+    destinationAsset: { code: usdc.code, issuer: usdc.issuer },
+    destinationAmount: booking.balanceAmount,
+    assets,
+  };
+}
+
+/**
+ * `POST /bookings/:id/balance/swap/submit`: re-checks the balance-payment
+ * preconditions, that a built swap envelope exists, that its quote has not
+ * expired (typed {@link SwapQuoteExpiredError} -- request a new quote), and
+ * that the signed envelope's hash matches the stored `swap_built_hash`, then
+ * relays it through the same pipeline as `submitBalancePayment`. A `FAILED`
+ * ledger result (a path that is no longer available at submission) moves no
+ * funds, clears the stale quote so the client can request a new one, and
+ * surfaces as {@link PaymentFailedError}. A confirmed swap only converts the
+ * client's own asset into USDC on the client's own account: the balance
+ * stays `unpaid` and is paid to the provider by the normal balance payment.
+ */
+export async function submitSwapPayment(
+  db: Db,
+  bookingId: string,
+  clientWalletAddress: string,
+  signedXdr: string,
+  deps: SubmitPaymentDeps = {},
+  now: number = systemClock.nowSeconds(),
+): Promise<SubmitBalancePaymentResult> {
+  const booking = await getBookingForClient(db, bookingId, clientWalletAddress);
+  await requireBalancePayable(db, booking, now, "pay it");
+  if (!booking.swapBuiltHash || !booking.swapMaxSendAmount || booking.swapExpiresAt === null) {
+    throw new BookingEscrowStateError(`Booking "${bookingId}" has no built balance swap to submit; call buildSwapPayment first`);
+  }
+  if (booking.swapExpiresAt <= now) {
+    auditedTransaction(db, (tx) => clearSwapQuoteSync(tx, bookingId));
+    throw new SwapQuoteExpiredError();
+  }
+  const hash = computeSignedTransactionHash(signedXdr);
+  if (booking.swapBuiltHash.toLowerCase() !== hash) {
+    throw new XdrMismatchError();
+  }
+  let result: { txHash: string };
+  try {
+    result = await submitBalancePaymentTransaction(signedXdr, deps);
+  } catch (error) {
+    if (error instanceof PaymentFailedError) {
+      // The path moved or vanished before the ledger accepted it: no funds
+      // moved, and the client needs a fresh quote to try again.
+      auditedTransaction(db, (tx) => clearSwapQuoteSync(tx, bookingId));
+    }
+    throw error;
+  }
+  // The swap pays the client's own account, never the provider: it only
+  // leaves the client holding the USDC. The balance stays "unpaid" until the
+  // normal balance payment to the provider is confirmed.
+  auditedTransaction(db, (tx) => {
+    clearSwapQuoteSync(tx, bookingId);
+    auditBookingStep(
+      tx,
+      bookingId,
+      { wallet: clientWalletAddress, role: "client" },
+      "chain.balance-swap",
+      { txHash: result.txHash, detail: { amount: booking.balanceAmount, asset: "swap", operations: ["pathPaymentStrictReceive"] } },
+    );
+  });
+  return result;
 }
 
 export interface SubmitBalancePaymentResult {
@@ -1952,7 +3514,7 @@ export async function submitBalancePayment(
   clientWalletAddress: string,
   signedXdr: string,
   deps: SubmitPaymentDeps = {},
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<SubmitBalancePaymentResult> {
   const booking = await getBookingForClient(db, bookingId, clientWalletAddress);
   await requireBalancePayable(db, booking, now, "pay it");
@@ -1963,16 +3525,174 @@ export async function submitBalancePayment(
   if (booking.balancePaymentBuiltHash.toLowerCase() !== hash) {
     throw new XdrMismatchError();
   }
-  const result = await submitBalancePaymentTransaction(signedXdr, deps);
-  const recorded = await markBalancePaidPlatform(db, bookingId, result.txHash);
-  if (!recorded) {
-    console.error(
-      `[balance-payment] booking ${bookingId} confirmed on chain (tx ${result.txHash}) but could not be recorded -- ` +
-        "balance_state was no longer \"unpaid\" by the time the write ran",
+  // Mark the attempt before the network call: if it times out or the
+  // response is lost, the row stays "confirming" and the runner (or a
+  // manual check again) looks the built hash up later.
+  recordBalancePaymentSubmittedSync(db, bookingId, now);
+  let result: Awaited<ReturnType<typeof submitBalancePaymentTransaction>>;
+  try {
+    result = await submitBalancePaymentTransaction(signedXdr, deps);
+  } catch (error) {
+    if (error instanceof PaymentFailedError) {
+      await releaseBalancePaymentBuiltHashSync(db, bookingId);
+    }
+    throw error;
+  }
+  const recorded = auditedTransaction(db, (tx) => {
+    const changed = markBalancePaidPlatformSync(tx, bookingId, result.txHash);
+    // The payment is on the ledger either way.
+    auditBookingStep(
+      tx,
+      bookingId,
+      { wallet: clientWalletAddress, role: "client" },
+      changed ? "balance.paid-platform" : "balance.paid-unrecorded",
+      { txHash: result.txHash, detail: { amount: booking.balanceAmount } },
     );
+    return changed;
+  });
+  if (!recorded) {
+    logger.error("balance payment could not be recorded", {
+      bookingId,
+      txHash: result.txHash,
+      reason: "balance_state was no longer unpaid by the time the write ran",
+    });
     throw new BalanceAlreadySettledError(bookingId, result.txHash);
   }
   return result;
+}
+
+export type PaymentReconcileOutcome =
+  | "confirmed"
+  | "failed"
+  | "pending"
+  | "released"
+  | "mismatch"
+  | "already_settled"
+  | "unavailable"
+  | "none";
+
+export interface ReconcilePaymentDeps extends TransactionLookupDeps {
+  now?: number;
+  clock?: Clock;
+  resolveUsdcAsset?: (options?: ResolveUsdcAssetOptions) => Promise<UsdcAsset>;
+  fetchImpl?: import("../anchor/http.js").AnchorFetchLike;
+  log?: (message: string) => void;
+}
+
+export function effectiveBalanceState(
+  booking: Pick<BookingRow, "balanceState" | "balancePaymentBuiltHash" | "balancePaymentSubmittedAt">,
+): BalanceState {
+  if (
+    booking.balanceState === "unpaid"
+    && booking.balancePaymentBuiltHash
+    && booking.balancePaymentSubmittedAt !== null
+  ) {
+    return "confirming";
+  }
+  return booking.balanceState;
+}
+
+/** Issue #249: looks one booking's built balance-payment hash up on the
+ * ledger, verifies the confirmed operations, and applies the result exactly
+ * once. Used by the runner tick and the manual "check again" route. */
+export async function reconcileBookingBalancePayment(
+  db: Db,
+  bookingId: string,
+  deps: ReconcilePaymentDeps = {},
+): Promise<PaymentReconcileOutcome> {
+  const now = deps.now ?? (deps.clock ?? systemClock).nowSeconds();
+  const log = deps.log ?? ((message: string) => console.error(message));
+  const booking = await getBookingById(db, bookingId);
+  if (!booking || !booking.balancePaymentBuiltHash) return "none";
+  if (booking.balanceState === "paid_platform") return "none";
+  const builtHash = booking.balancePaymentBuiltHash;
+
+  let response;
+  try {
+    response = await lookupPaymentTransaction(builtHash, deps);
+  } catch (error) {
+    log(
+      `[balance-payment] lookup for booking ${bookingId} (tx ${builtHash}) failed: ` +
+        `${error instanceof Error ? error.message : String(error)}`,
+    );
+    return "unavailable";
+  }
+
+  if (response.status === rpc.Api.GetTransactionStatus.FAILED) {
+    await releaseBalancePaymentBuiltHashSync(db, bookingId);
+    return "failed";
+  }
+  if (response.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
+    if (booking.balancePaymentBuiltExpiresAt === null || now >= booking.balancePaymentBuiltExpiresAt) {
+      await releaseBalancePaymentBuiltHashSync(db, bookingId);
+      return "released";
+    }
+    return "pending";
+  }
+
+  let usdc: UsdcAsset;
+  try {
+    usdc = await (deps.resolveUsdcAsset ?? resolveUsdcAsset)();
+  } catch (error) {
+    log(
+      `[balance-payment] could not resolve USDC to verify booking ${bookingId} (tx ${builtHash}): ` +
+        `${error instanceof Error ? error.message : String(error)}`,
+    );
+    return "unavailable";
+  }
+  let providerAddress: string;
+  try {
+    providerAddress = await requireProviderAddress(db, booking);
+  } catch (error) {
+    log(
+      `[balance-payment] booking ${bookingId} has no provider address to verify tx ${builtHash}: ` +
+        `${error instanceof Error ? error.message : String(error)}`,
+    );
+    return "mismatch";
+  }
+  const matches = verifyPaymentTransactionOperations(response, {
+    sourceAddress: booking.clientWalletAddress,
+    destinationAddress: providerAddress,
+    assetCode: usdc.code,
+    assetIssuer: usdc.issuer,
+    amount: booking.balanceAmount,
+  });
+  if (!matches) {
+    log(
+      `[balance-payment] booking ${bookingId} tx ${builtHash} confirmed with operations that do not match the built payment; not marking paid`,
+    );
+    return "mismatch";
+  }
+
+  let outcome: PaymentReconcileOutcome = "pending";
+  auditedTransaction(db, (tx) => {
+    if (markBalancePaidPlatformSync(tx, bookingId, builtHash)) {
+      appendAuditEntrySync(tx, {
+        actorWallet: null,
+        role: "system",
+        action: "balance.paid-platform",
+        target: { type: "booking", id: bookingId },
+        txHash: builtHash,
+        detail: { amount: booking.balanceAmount, asset: usdc.code },
+      });
+      outcome = "confirmed";
+      return;
+    }
+    // The balance moved on while the platform payment was confirming -- a
+    // provider's cash mark won the race. Keep that state, record the late
+    // platform payment once for support, and release the hash.
+    appendAuditEntrySync(tx, {
+      actorWallet: null,
+      role: "system",
+      action: "balance.paid-unrecorded",
+      target: { type: "booking", id: bookingId },
+      txHash: builtHash,
+      detail: { amount: booking.balanceAmount, asset: usdc.code },
+    });
+    releaseBalancePaymentBuiltHashSync(tx, bookingId);
+    outcome = "already_settled";
+  });
+  return outcome;
 }
 
 /**
@@ -2011,7 +3731,15 @@ export async function markBalancePaidCash(db: Db, bookingId: string, providerWal
   if (booking.balanceAmount === "0") {
     throw new NothingToPayError();
   }
-  const recorded = await markBalancePaidCashIfUnpaid(db, bookingId);
+  const recorded = auditedTransaction(db, (tx) => {
+    const changed = markBalancePaidCashIfUnpaidSync(tx, bookingId);
+    if (changed) {
+      auditBookingStep(tx, bookingId, { wallet: providerWalletAddress, role: "provider" }, "balance.paid-cash", {
+        detail: { amount: booking.balanceAmount },
+      });
+    }
+    return changed;
+  });
   if (!recorded) {
     const current = await getBookingById(db, bookingId);
     throw new BookingEscrowStateError(
@@ -2041,7 +3769,7 @@ export async function updateIntakeAnswers(
   bookingId: string,
   clientWalletAddress: string,
   rawAnswers: unknown,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<IntakeAnswer[]> {
   const booking = await getBookingForClient(db, bookingId, clientWalletAddress);
   if (booking.escrowState !== null || booking.deploySubmittedAt !== null) {
@@ -2073,7 +3801,7 @@ export async function correctInPersonBalance(
   bookingId: string,
   providerWalletAddress: string,
   amount: unknown,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<InPersonBalanceView> {
   if (typeof amount !== "string" || !/^(0|[1-9]\d*)$/.test(amount) || amount.length > 39) {
     throw new InPersonBalanceCorrectionError(
@@ -2091,7 +3819,16 @@ export async function correctInPersonBalance(
   if (booking.inPersonBalanceCorrectedAt !== null) {
     throw new InPersonBalanceCorrectionError("already_corrected", "This in-person balance was already corrected once.");
   }
-  const applied = await correctInPersonBalanceOnce(db, bookingId, amount, now);
+  const previousAmount = booking.inPersonBalanceAmount;
+  const applied = auditedTransaction(db, (tx) => {
+    const changed = correctInPersonBalanceOnceSync(tx, bookingId, amount, now);
+    if (changed) {
+      auditBookingStep(tx, bookingId, { wallet: providerWalletAddress, role: "provider" }, "balance.corrected", {
+        detail: { amount, previousAmount },
+      });
+    }
+    return changed;
+  });
   if (!applied) {
     // Another correction landed between the read above and this write.
     throw new InPersonBalanceCorrectionError("already_corrected", "This in-person balance was already corrected once.");
@@ -2168,7 +3905,7 @@ export async function cancelHold(
   db: Db,
   bookingId: string,
   walletAddress: string,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<void> {
   const booking = await getBookingForClient(db, bookingId, walletAddress);
   if (booking.escrowState !== null || booking.deploySubmittedAt !== null) {
@@ -2177,11 +3914,31 @@ export async function cancelHold(
   if (booking.holdExpiresAt !== null && booking.holdExpiresAt < now) {
     throw new BookingHoldExpiredError();
   }
-  const removed = await deleteUnlockedHold(db, bookingId, walletAddress, now);
+  const slot = booking.slotId ? await getSlotById(db, booking.slotId) : undefined;
+    const removed = auditedTransaction(db, (tx) => {
+    const deleted = deleteUnlockedHoldSync(tx, bookingId, walletAddress, now);
+    if (deleted) auditBookingStep(tx, bookingId, { wallet: walletAddress, role: "client" }, "hold.cancelled");
+    return deleted;
+  });
   if (!removed) {
     // The booking changed between the read above and the delete.
     throw new BookingEscrowStateError("This booking changed while cancelling. Reload and try again.");
   }
+  // Issue #265: the freed slot is offered to the waitlist first.
+  if (slot) {
+    matchWaitlistForFreedSlotSync(
+      db,
+      {
+        providerProfileId: booking.providerProfileId,
+        slotId: slot.id,
+        slotStartsAt: slot.startsAt,
+        excludeWalletAddress: walletAddress,
+      },
+      now,
+    );
+  }
+  db.transaction((tx) => cancelBookingNotificationsSync(tx, bookingId));
+  publishStreamEventSync(db, bookingId, "hold_released", { holdState: "cancelled" });
 }
 
 /**
@@ -2252,16 +4009,219 @@ function derivePendingAction(booking: BookingRow, lifecycleAction: EscrowLifecyc
   return null;
 }
 
+/** Issue #269: where a client who left mid-signing (refresh, closed tab,
+ * second visit) resumes this booking. Derived purely from the booking row
+ * (plus the reconciler's lifecycle action, when the caller has it) by
+ * {@link deriveResumeDescriptor} -- no new column records it, so it can
+ * never disagree with the state `lockDeposit`/`fundDeposit` will act on. */
+export type ResumeStep =
+  | "hold"
+  | "awaiting-payment"
+  | "deploy-built"
+  | "deploy-submitted"
+  | "fund-built"
+  | "confirming"
+  | "locked"
+  | "terminal"
+  | "declined"
+  | "expired";
+
+export interface ResumeDescriptor {
+  step: ResumeStep;
+  /** The unsigned envelope still waiting for the client's signature, when
+   * Pactly stored one. Only the deploy XDR is ever persisted
+   * (`escrowDeployXdr`); a built fund transaction keeps only its hash, so
+   * `fund-built` carries no envelope and the client re-calls the fund
+   * endpoint for a fresh one (`fundDeposit` itself refuses if the earlier
+   * fund already landed). Present only on `deploy-built` today. */
+  envelopeXdr?: string;
+  envelopeKind?: "deploy" | "fund";
+  deadlines: {
+    /** UTC epoch seconds the hold (and with it lock/fund) runs out --
+     * omitted once the hold no longer gates anything (locked, terminal,
+     * declined, confirming) or was never set. Kept on `expired` so the
+     * client can be told when it ran out. */
+    holdExpiresAt?: number;
+    /** UTC epoch seconds the stored envelope's own timebounds run out,
+     * when it decodes and carries one -- omitted otherwise. */
+    envelopeExpiresAt?: number;
+  };
+  /** Plain words for the one next thing, e.g. "Sign to fund your escrow".
+   * A label, never a state claim: `locked` here still comes only from the
+   * reconciler-written `escrowState`, exactly as everywhere else. */
+  nextStepLabel: string;
+}
+
+/** The booking-row fields {@link deriveResumeDescriptor} reads -- a
+ * structural subset of {@link BookingRow}, so a test (or any caller with a
+ * booking-ish object) needs no database row. `lifecycleAction` is the
+ * reconciler's latest recorded action for this booking, when known. */
+export type ResumeDescriptorInput = Pick<
+  BookingRow,
+  | "escrowState"
+  | "declinedAt"
+  | "holdReleasedAt"
+  | "holdReleaseReason"
+  | "holdExpiresAt"
+  | "escrowContractId"
+  | "escrowDeployXdr"
+  | "deploySubmittedAt"
+  | "escrowFundTxHash"
+  | "anchorDepositId"
+  | "anchorDepositStatus"
+  | "anchorDepositAmountIn"
+  | "depositAmount"
+> & { lifecycleAction?: EscrowLifecycleAction | null };
+
+/** SEP-6 statuses `services/localDeposit.ts` maps to its own "failed" --
+ * the transfer is over, so resuming means paying again, not waiting. */
+const FAILED_ANCHOR_DEPOSIT_STATUSES = new Set(["error", "expired", "no_market", "too_small", "too_large"]);
+
+/** The stored envelope's own expiry (its timebounds' `maxTime`, UTC epoch
+ * seconds), or `undefined` when it does not decode as a transaction on
+ * this network or carries no upper bound -- a resume read must never fail
+ * over an envelope it cannot parse. */
+function envelopeExpiresAt(xdr: string): number | undefined {
+  try {
+    const tx = TransactionBuilder.fromXDR(xdr, config.stellarNetworkPassphrase);
+    const maxTime = Number("timeBounds" in tx ? tx.timeBounds?.maxTime : undefined);
+    return Number.isFinite(maxTime) && maxTime > 0 ? maxTime : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Issue #269: the resume descriptor for one booking at `now` (UTC epoch
+ * seconds) -- pure, so every stage is unit-testable without a database.
+ *
+ * Precedence, and why:
+ * - `terminal` (released/refunded) and `locked` (locked, or disputed --
+ *   the deposit is in either way) come first: the reconciler has spoken
+ *   and no hold clock matters any more.
+ * - `declined` next, then a shop-closed hold release as `expired` (the
+ *   reason stays readable on the view's own `holdReleasedReason`).
+ * - `confirming` when chain evidence already shows the escrow funded but
+ *   `escrowState` has not caught up -- before the expiry check, because
+ *   money that landed is never "expired" however the hold clock reads.
+ *   This is the only confirming signal the row carries: there is no
+ *   fund-submitted timestamp (submitting a fund records nothing), so a
+ *   built-but-maybe-submitted fund reads `fund-built` until the
+ *   reconciler moves it to `locked`.
+ * - `expired` once the hold has passed with `escrowState` still `null`
+ *   (strictly past, matching {@link requireHoldNotExpired}: exactly at
+ *   `holdExpiresAt` is still active) -- before the signing steps, because
+ *   `lockDeposit`/`fundDeposit` both refuse from here, so offering a
+ *   signature would only bounce.
+ * - Then the signing steps in flow order: `fund-built` (a fund hash is
+ *   stored), `deploy-submitted` (deploy relayed, fund not built yet),
+ *   `deploy-built` (contract persisted, deploy not relayed -- carries the
+ *   stored envelope when there is one; a contract with no stored XDR
+ *   needs `lockDeposit`'s `rebuild` path, hence no envelope).
+ * - Finally the pre-deploy steps: `awaiting-payment` while a local-
+ *   currency transfer is in flight or credited short of the deposit
+ *   (the same id-plus-amount test `lockDeposit` applies), else `hold` --
+ *   no payment started, a failed one to retry, or a sufficient one
+ *   waiting to be locked.
+ */
+export function deriveResumeDescriptor(booking: ResumeDescriptorInput, now: number): ResumeDescriptor {
+  const holdDeadline = booking.holdExpiresAt !== null ? { holdExpiresAt: booking.holdExpiresAt } : {};
+
+  if (booking.escrowState === "released" || booking.escrowState === "refunded") {
+    return {
+      step: "terminal",
+      deadlines: {},
+      nextStepLabel: booking.escrowState === "released" ? "Deposit released" : "Deposit refunded",
+    };
+  }
+  if (booking.escrowState === "locked" || booking.escrowState === "disputed") {
+    return {
+      step: "locked",
+      deadlines: {},
+      nextStepLabel: booking.escrowState === "disputed" ? "Deposit locked — dispute open" : "Deposit locked",
+    };
+  }
+  if (booking.declinedAt !== null) {
+    return { step: "declined", deadlines: {}, nextStepLabel: "The shop declined this hold" };
+  }
+  if (booking.holdReleasedAt !== null || booking.holdReleaseReason !== null) {
+    return {
+      step: "expired",
+      deadlines: holdDeadline,
+      nextStepLabel: "The shop closed this date — pick another slot",
+    };
+  }
+  if (booking.lifecycleAction === "funded") {
+    return { step: "confirming", deadlines: {}, nextStepLabel: "Waiting for the network to confirm" };
+  }
+  if (booking.holdExpiresAt !== null && booking.holdExpiresAt < now) {
+    return { step: "expired", deadlines: holdDeadline, nextStepLabel: "This hold has expired" };
+  }
+  if (booking.deploySubmittedAt !== null && booking.escrowFundTxHash !== null) {
+    return { step: "fund-built", deadlines: holdDeadline, nextStepLabel: "Finish funding your escrow" };
+  }
+  if (booking.deploySubmittedAt !== null) {
+    return { step: "deploy-submitted", deadlines: holdDeadline, nextStepLabel: "Sign to fund your escrow" };
+  }
+  if (booking.escrowContractId !== null) {
+    if (!booking.escrowDeployXdr) {
+      return { step: "deploy-built", deadlines: holdDeadline, nextStepLabel: "Rebuild the escrow setup" };
+    }
+    const expiresAt = envelopeExpiresAt(booking.escrowDeployXdr);
+    return {
+      step: "deploy-built",
+      envelopeXdr: booking.escrowDeployXdr,
+      envelopeKind: "deploy",
+      deadlines: { ...holdDeadline, ...(expiresAt !== undefined ? { envelopeExpiresAt: expiresAt } : {}) },
+      nextStepLabel: "Sign to create your escrow",
+    };
+  }
+
+  let credited = 0n;
+  try {
+    credited = BigInt(booking.anchorDepositAmountIn ?? "0");
+  } catch {
+    credited = 0n;
+  }
+  const paymentSufficient = booking.anchorDepositId !== null && credited >= BigInt(booking.depositAmount);
+  if (booking.anchorDepositId !== null && !paymentSufficient) {
+    if (booking.anchorDepositStatus !== null && FAILED_ANCHOR_DEPOSIT_STATUSES.has(booking.anchorDepositStatus)) {
+      return { step: "hold", deadlines: holdDeadline, nextStepLabel: "Try paying your deposit again" };
+    }
+    return { step: "awaiting-payment", deadlines: holdDeadline, nextStepLabel: "Finish paying your deposit" };
+  }
+  return {
+    step: "hold",
+    deadlines: holdDeadline,
+    nextStepLabel: paymentSufficient ? "Lock your deposit" : "Pay your deposit",
+  };
+}
+
 export interface BookingView {
   id: string;
   escrowState: BookingRow["escrowState"];
+  /** Issue #269: where this booking's own client resumes signing -- see
+   * {@link deriveResumeDescriptor}. Built only inside this view, which
+   * {@link getBookingForClient} already scopes to the booking's own
+   * client wallet, so a stored envelope here reaches no other wallet. */
+  resume: ResumeDescriptor;
   /** The finer lifecycle label Epic 3's UI needs (Story 2.6's
    * `getEscrowLifecycle`) -- `undefined` fields when nothing has been
    * recorded yet. */
   lifecycle: { contractId?: string; action?: string; outcome?: DisputeOutcome };
+  /** Issue #245: the recorded decision, with each side's amount for a split. */
+  resolution: { outcome: DisputeOutcome; clientAmount?: string; providerAmount?: string } | null;
+  /** Issue #248: an open anomaly means the chain state cannot be confirmed. */
+  chainStateUnconfirmed: boolean;
+  /** Issue #246: set when this booking funded while another held its slot. */
+  conflictedAt: number | null;
   /** Story 3.6 (review round): see {@link derivePendingAction}. */
   pendingAction: EscrowActionKind | null;
   holdExpiresAt: number | null;
+  /** A completed anchor transfer survived this hold ending, so its USDC is
+   * available to reuse or return instead of remaining unexplained. */
+  holdTransferCompleted: boolean;
+  unallocatedFundsAvailable: boolean;
   /** Set only when the shop closed this date and released this unpaid hold
    * early (`shop-closed-date`); `null` for a plain expiry or a locked
    * booking. Drives the client's "the shop closed this date, no deposit was
@@ -2299,7 +4259,16 @@ export interface BookingView {
   /** UTC epoch seconds of the booking's last successful chain reconcile,
    * or `null` when no successful chain read has completed yet. */
   lastReconciledAt: number | null;
+  /** `true` when the booking's contract entry is archived: the deposit is
+   * still held, but the entry is temporarily unreadable until it is restored. */
+  entryArchived: boolean;
+  /** True when Trustless Work is unavailable and this view is the last
+   * database snapshot rather than a fresh chain read. */
+  stale: boolean;
   provider: BookingProviderSummary;
+  /** Issue #249: `balanceState`, with `"confirming"` exposed while a
+   * submitted platform payment is awaiting its ledger result. */
+  balanceState: BalanceState;
   /** Story 3.7: the on-chain transaction hash once the balance was paid
    * through Pactly (`null` otherwise -- unpaid, or paid in cash, which has
    * no transaction to point at). Drives the balance row's own Stellar
@@ -2435,7 +4404,7 @@ export async function getBookingView(
   db: Db,
   bookingId: string,
   walletAddress: string,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<BookingView> {
   const booking = await getBookingForClient(db, bookingId, walletAddress);
   const profile = await getProviderProfileById(db, booking.providerProfileId);
@@ -2459,6 +4428,23 @@ export async function getBookingView(
     }
   }
 
+  // Issue #245: the recorded decision, once a resolution exists. A split's
+  // two amounts are shown to both parties.
+  const decision = lifecycle.action === "resolved" ? await getEscrowDisputeResolution(db, bookingId) : undefined;
+  const resolutionView = decision
+    ? {
+        outcome: decision.outcome,
+        ...(decision.clientAmount !== null ? { clientAmount: decision.clientAmount } : {}),
+        ...(decision.providerAmount !== null ? { providerAmount: decision.providerAmount } : {}),
+      }
+    : null;
+  // Issue #248: the booking view tells both sides when the chain state
+  // cannot be confirmed, without exposing the internal reason.
+  const openAnomalies = booking.escrowContractId
+    ? await listOpenAnomaliesForContract(db, booking.escrowContractId)
+    : [];
+  const chainStateUnconfirmed = openAnomalies.length > 0;
+
   // Issue #44: include the dispute opener wallet when a dispute is open
   let disputeOpenedByWallet: string | null = null;
   if (lifecycle.action === "disputed") {
@@ -2471,9 +4457,15 @@ export async function getBookingView(
   return {
     id: booking.id,
     escrowState: booking.escrowState,
+    resume: deriveResumeDescriptor({ ...booking, lifecycleAction: lifecycle.action }, now),
     lifecycle: { contractId: lifecycle.contractId, action: lifecycle.action, outcome: lifecycle.outcome },
+    resolution: resolutionView,
+    chainStateUnconfirmed,
+    conflictedAt: booking.conflictedAt ?? null,
     pendingAction: derivePendingAction(booking, lifecycle.action),
     holdExpiresAt: booking.holdExpiresAt,
+    holdTransferCompleted: booking.holdTransferCompleted,
+    unallocatedFundsAvailable: booking.holdTransferCompleted,
     holdReleasedReason: booking.holdReleaseReason,
     declinedAt: booking.declinedAt,
     contractId: booking.escrowContractId,
@@ -2490,9 +4482,12 @@ export async function getBookingView(
     cancelDeadline: booking.cancelDeadline,
     serverTime: now,
     lastReconciledAt: booking.escrowReconciledAt,
+    entryArchived: booking.escrowEntryArchived,
+    stale: await isTrustlessWorkUnavailable(),
     provider: profile
       ? { id: profile.id, displayName: profile.displayName, title: profile.title }
       : { id: booking.providerProfileId, displayName: "", title: "" },
+    balanceState: effectiveBalanceState(booking),
     balancePaymentTxHash: booking.balancePaymentTxHash,
     intakeAnswers: parseIntakeAnswers(booking.intakeAnswers),
     anchorTransactionId: booking.anchorDepositId,
@@ -2636,7 +4631,7 @@ export async function submitSignedTransaction(
   signedXdr: string,
   role: SubmitRole,
   adapter: EscrowAdapter = defaultEscrowAdapter,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<SubmitTransactionResult> {
   const booking = await requireBooking(db, bookingId);
   requireHoldNotDeclined(booking);
@@ -2656,50 +4651,45 @@ export async function submitSignedTransaction(
     await requireDisputeWindowOpen(db, booking, booking.pendingDisputeReason, now);
   }
 
+  // `role` is what the caller proved to be, so it names the wallet too.
+  const submitter: { wallet: string; role: AuditRole } =
+    role === "client"
+      ? { wallet: booking.clientWalletAddress, role: "client" }
+      : role === "provider"
+        ? { wallet: await requireProviderAddress(db, booking), role: "provider" }
+        : { wallet: config.trustlessWorkPlatformAddress, role: "admin" };
+
   const result = await adapter.submit(signedXdr);
 
-  if (match.kind === "deploy" && booking.escrowContractId && booking.escrowDeployTxHash) {
-    await recordDeploySubmission(db, bookingId, booking.escrowContractId, booking.escrowDeployTxHash, now + HOLD_DURATION_SECONDS, now);
-  } else if (match.kind === "dispute") {
-    if (booking.escrowContractId && booking.pendingDisputeReason && booking.pendingDisputeOpenerWallet && booking.pendingDisputeOpenerRole) {
-      const suggestedOutcome = computeSuggestedOutcome(booking.pendingDisputeReason, booking, now);
-      await recordEscrowDisputeOpening(db, {
-        bookingId,
-        contractId: booking.escrowContractId,
-        openedByWallet: booking.pendingDisputeOpenerWallet,
-        openedByRole: booking.pendingDisputeOpenerRole,
-        reason: booking.pendingDisputeReason,
-        suggestedOutcome,
-        txHash: hash,
-        openedAt: now,
-        note: booking.pendingDisputeNote ?? undefined,
-        evidenceHash: booking.pendingDisputeEvidenceHash ?? undefined,
-      });
-      // Issue #2: the provider's cancellation counter moves only when the
-      // provider is the cancelling party -- the reason the dispute was opened
-      // under is what names that, never who pressed the button (either side
-      // may report a provider cancellation). The booking-level marker makes
-      // this once-only. A client cancel, a no-show, a plain disagreement and
-      // every refund/release path leave it untouched.
-      if (booking.pendingDisputeReason === "provider-cancel") {
-        db.transaction((tx) => {
-          recordProviderCancellationCountedSync(tx, bookingId, booking.providerProfileId, now);
-        });
-      }
-    }
-    await setEscrowActionSubmittedAt(db, bookingId, "dispute", now);
-  } else if (match.kind === "complete" || match.kind === "approve" || match.kind === "release" || match.kind === "resolve") {
-    await setEscrowActionSubmittedAt(db, bookingId, match.kind, now);
+  if (match.kind === "fund") {
+    // Issue #265: a relayed fund transaction is unconfirmed until the
+    // reconciler locks the booking; hold expiry must not release meanwhile.
+    await recordFundSubmission(db, bookingId, now);
   }
+  auditedTransaction(db, (tx) => {
+    if (match.kind === "deploy" && booking.escrowContractId && booking.escrowDeployTxHash) {
+      recordDeploySubmissionSync(tx, bookingId, booking.escrowContractId, booking.escrowDeployTxHash, now + HOLD_DURATION_SECONDS, now);
+    } else if (match.kind === "dispute") {
+      // Issue #247: submitting only marks the dispute pending. The opening
+      // row and the provider cancellation count are written by the
+      // reconciler once the chain confirms the `disputed` action -- a
+      // transaction that is accepted and then fails must leave no dispute
+      // and no permanent mark against the shop.
+      setEscrowActionSubmittedAtSync(tx, bookingId, "dispute", now);
+    } else if (match.kind === "complete" || match.kind === "approve" || match.kind === "release" || match.kind === "resolve") {
+      setEscrowActionSubmittedAtSync(tx, bookingId, match.kind, now);
+    }
+    auditBookingStep(tx, bookingId, submitter, `submit.${match.kind}`, { txHash: hash });
+  });
 
   return result;
 }
 
 /**
- * Story 3.4's hold-expiry runner tick: a read-only sweep that logs two
- * kinds of double-sale risk (never writes anything; the actual freeing of
- * a slot happens implicitly, at the next `holdSlot` call's own atomic
- * insert):
+ * Story 3.4's hold-expiry runner tick, extended by issue #265: first it
+ * records each lapsed hold's release and runs the waitlist follow-ups
+ * from that event (see the body), then it logs two kinds of double-sale
+ * risk:
  *
  * 1. The spec's own Design Notes case: an expired hold whose deploy is
  *    still in flight (`escrowContractId` set, `escrowState` still `null`)
@@ -2710,13 +4700,45 @@ export async function submitSignedTransaction(
  *    still an actively-held pending hold -- something
  *    {@link insertBookingHoldIfSlotFree}'s own atomic guarantee should
  *    make impossible, logged if it is ever seen anyway. Each unordered
- *    `(slotId, bookingA, bookingB)` pair is logged at most once per process
- *    (an in-memory set -- restarting the process re-arms it, which is fine
- *    for a log line, not a correctness mechanism).
+ *    `(slotId, bookingA, bookingB)` pair is logged once using a persisted
+ *    dedupe row, including across process restarts.
  */
-const loggedConflictPairs = new Set<string>();
+/** Pending disputes older than this, never confirmed on chain, are treated
+ * as failed and cleared (issue #247). */
+const PENDING_DISPUTE_TIMEOUT_SECONDS = 30 * 60;
 
-export function expireHolds(db: Db, now: number = Math.floor(Date.now() / 1000), log: (message: string) => void = console.error): number {
+export function expireHolds(
+  db: Db,
+  nowOrClock: number | Clock = systemClock,
+  log: (message: string) => void = (message) => logger.warn(message),
+): number {
+  const clock = typeof nowOrClock === "number" ? systemClock : nowOrClock;
+  const now = typeof nowOrClock === "number" ? nowOrClock : nowOrClock.nowSeconds();
+  const startedAt = clock.nowMs();
+  // Issue #265: record each lapsed hold's release (exactly once, in a
+  // transaction; submitted-but-unconfirmed deploy/fund holds are exempt),
+  // then run the follow-ups from that release event: offer each freed
+  // slot to the waitlist, and pass on any lapsed waitlist offers.
+  const released = releaseLapsedHoldsSync(db, now);
+  for (const hold of released) {
+    if (hold.slotId && hold.slotStartsAt !== null) {
+      matchWaitlistForFreedSlotSync(
+        db,
+        {
+          providerProfileId: hold.providerProfileId,
+          slotId: hold.slotId,
+          slotStartsAt: hold.slotStartsAt,
+          excludeWalletAddress: hold.clientWalletAddress,
+        },
+        now,
+      );
+    }
+  }
+  expireWaitlistOffersSync(db, now);
+  const totalBacklog = countPotentialDoubleSales(db, now) + countUnloggedConflictingSlotBookings(db, now);
+  // Issue #347: a series hold expires as one unit -- mark the series expired
+  // and release every still-unexpired occurrence slot together.
+  expireBookingSeriesHoldsSync(db, now);
   const potentialDoubleSales = listPotentialDoubleSales(db, now);
   for (const risk of potentialDoubleSales) {
     log(
@@ -2725,11 +4747,12 @@ export function expireHolds(db: Db, now: number = Math.floor(Date.now() / 1000),
     );
   }
 
+  // Issue #246: reports are persisted, so a restart neither repeats nor
+  // loses one (replaces the old in-memory set).
   let newlyLoggedConflicts = 0;
-  for (const pair of listConflictingSlotBookings(db, now)) {
-    const key = [pair.slotId, ...[pair.bookingIdA, pair.bookingIdB].sort()].join("|");
-    if (loggedConflictPairs.has(key)) continue;
-    loggedConflictPairs.add(key);
+  for (const pair of listConflictingSlotBookings(db, now, Math.max(1, 100 - potentialDoubleSales.length))) {
+    if (!recordConflictWarningIfNewSync(db, pair, now)) continue;
+    recordSlotConflictSync(db, pair.slotId, pair.bookingIdA, pair.bookingIdB, now);
     newlyLoggedConflicts += 1;
     log(
       `[hold-expiry] anomaly: slot ${pair.slotId} has conflicting bookings ${pair.bookingIdA} and ${pair.bookingIdB}, ` +
@@ -2737,8 +4760,38 @@ export function expireHolds(db: Db, now: number = Math.floor(Date.now() / 1000),
     );
   }
 
-  return potentialDoubleSales.length + newlyLoggedConflicts;
+  // Issue #247: a dispute transaction that failed or expired is cleared, so
+  // the booking is free for another action.
+  for (const booking of listStalePendingDisputesSync(db, now - PENDING_DISPUTE_TIMEOUT_SECONDS)) {
+    if (clearPendingDisputeSync(db, booking.id)) {
+      log(`[hold-expiry] cleared a pending dispute for booking ${booking.id}: its transaction was never confirmed`);
+    }
+  }
+
+  // Emit one `hold_expired` stream event per expired unpaid hold, and cancel
+  // its pending hold-about-to-end notification. Only bookings that have not
+  // already had an expiry event are touched.
+  const expiredRows = db.all<{ id: string }>(sql`
+    SELECT b.id AS id FROM bookings b
+    WHERE b.escrow_state IS NULL
+      AND b.hold_expires_at IS NOT NULL
+      AND b.hold_expires_at < ${now}
+      AND b.declined_at IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM stream_events e
+        WHERE e.booking_id = b.id AND e.event_type = 'hold_expired'
+      )
+  `);
+  for (const row of expiredRows) {
+    db.transaction((tx) => cancelBookingNotificationsSync(tx, row.id));
+    publishStreamEventSync(db, row.id, "hold_expired", { holdState: "expired" });
+  }
+
+  const processed = potentialDoubleSales.length + newlyLoggedConflicts;
+  if (processed > 0) log(`[hold-expiry] durationMs=${clock.nowMs() - startedAt} processed=${processed} backlog=${Math.max(0, totalBacklog - processed)}`);
+  return processed;
 }
+
 
 // ---------------------------------------------------------------------------
 // Story 3.5: the two-sided status panel's own list reads
@@ -2776,6 +4829,10 @@ export interface BookingListItemBase {
   serverTime: number;
   contractId: string | null;
   holdExpiresAt: number | null;
+  /** A completed anchor transfer survived this hold ending, so its USDC is
+   * available to reuse or return instead of remaining unexplained. */
+  holdTransferCompleted: boolean;
+  unallocatedFundsAvailable: boolean;
   /** Set when a shop's close-date action released this unpaid hold early;
    * the client's card says so instead of showing a bare expiry. */
   holdReleasedReason: BookingRow["holdReleaseReason"];
@@ -2800,6 +4857,9 @@ export interface BookingListItemBase {
   /** Issue #158: the address stored for this booking's shop, which is what
    * the escrow releases to. `null` only when the shop's profile is gone. */
   receivingAddress: string | null;
+  /** True when Trustless Work is unavailable and this list item is served
+   * from the last database snapshot. */
+  stale: boolean;
 }
 
 export interface ClientBookingListItem extends BookingListItemBase {
@@ -2807,6 +4867,10 @@ export interface ClientBookingListItem extends BookingListItemBase {
 }
 
 export interface ProviderBookingListItem extends BookingListItemBase {
+  /** Issue #359: the staff member this booking is with; null for the shop's
+   * own calendar. */
+  staffId: string | null;
+  staffName: string | null;
   /** The full wallet address -- shortened only at render time (the
    * frontend's own `shortenStellarId`, the same helper `EscrowProof` already
    * uses), never truncated here (this backend never invents a display
@@ -2873,6 +4937,7 @@ function toBookingListItemBase(
   lifecycle: EscrowLifecycle | undefined,
   now: number,
   reminderShown: boolean = false,
+  stale: boolean = false,
 ): BookingListItemBase {
   return {
     id: booking.id,
@@ -2884,13 +4949,15 @@ function toBookingListItemBase(
     escrowState: booking.escrowState,
     lifecycle: { contractId: lifecycle?.contractId, action: lifecycle?.action, outcome: lifecycle?.outcome },
     pendingAction: derivePendingAction(booking, lifecycle?.action),
-    balanceState: booking.balanceState,
+    balanceState: effectiveBalanceState(booking),
     balancePaymentTxHash: booking.balancePaymentTxHash,
     anchorTransactionId: booking.anchorDepositId,
     cancelDeadline: booking.cancelDeadline,
     serverTime: now,
     contractId: booking.escrowContractId,
     holdExpiresAt: booking.holdExpiresAt,
+    holdTransferCompleted: booking.holdTransferCompleted,
+    unallocatedFundsAvailable: booking.holdTransferCompleted,
     holdReleasedReason: booking.holdReleaseReason,
     isExpiredHold: isExpiredHoldRow(booking, now),
     arrivedAt: booking.arrivedAt,
@@ -2898,34 +4965,25 @@ function toBookingListItemBase(
     noFurtherReminder: isBookingCancelled(booking, lifecycle),
     clientReminderSilenced: Boolean(booking.clientReminderSilenced),
     receivingAddress: null,
+    stale,
   };
 }
 
-/**
- * `GET /me/bookings`: every booking the caller's own wallet is the client
- * on, across every provider (the spec's own "Always" rule), ordered by
- * appointment date. Isolation rests entirely on
- * {@link listBookingRowsForClient}'s own `WHERE client_wallet_address = ?`
- * -- this function never filters by anything else, so another wallet's rows
- * can never leak in here.
- * 
- * Issue #35: checks and marks client reminders for qualifying bookings.
- */
-export async function listBookingsForClient(
+function bookingAppointmentBucket(slotStartsAt: number | null, anchorNow: number): 0 | 1 | 2 {
+  if (slotStartsAt === null) return 2;
+  return slotStartsAt >= anchorNow ? 0 : 1;
+}
+
+async function hydrateClientBookingRows(
   db: Db,
-  clientWalletAddress: string,
-  now: number = Math.floor(Date.now() / 1000),
+  rows: ReadonlyArray<{ booking: BookingRow; slotStartsAt: number | null }>,
+  now: number,
 ): Promise<ClientBookingListItem[]> {
-  const rows = await listBookingRowsForClient(db, clientWalletAddress);
   if (rows.length === 0) return [];
 
   const lifecycleByBooking = await getEscrowLifecycleForBookings(
     db,
     rows.map((row) => row.booking),
-  );
-  const reviewByBooking = await getReviewsForBookings(
-    db,
-    rows.map((row) => row.booking.id),
   );
   const providerIds = [...new Set(rows.map((row) => row.booking.providerProfileId))];
   const profiles = await Promise.all(providerIds.map((id) => getProviderProfileById(db, id)));
@@ -2954,41 +5012,27 @@ export async function listBookingsForClient(
     }
   }
 
-  const items: ClientBookingListItem[] = rows.map(({ booking, slotStartsAt }) => {
+  const stale = await isTrustlessWorkUnavailable();
+  return rows.map(({ booking, slotStartsAt }) => {
     const profile = profileById.get(booking.providerProfileId);
     return {
-      ...toBookingListItemBase(booking, slotStartsAt, lifecycleByBooking.get(booking.id), now, remindersShown.has(booking.id)),
+      ...toBookingListItemBase(booking, slotStartsAt, lifecycleByBooking.get(booking.id), now, remindersShown.has(booking.id), stale),
       provider: profile
         ? { id: profile.id, displayName: profile.displayName, title: profile.title }
         : { id: booking.providerProfileId, displayName: "", title: "" },
       receivingAddress: profile?.walletAddress ?? null,
     };
   });
-  items.sort((a, b) => compareByAppointmentDate(a, b, now));
-  return items;
 }
 
-/**
- * `GET /me/provider/bookings`: every booking against the caller's own
- * provider profile -- resolved from the caller's own wallet, never a
- * caller-supplied id (the same discipline every other `/me/provider` route
- * already follows), so another provider's bookings can never be requested
- * through this function at all. Refuses {@link NotAProviderError} for a
- * wallet with no provider profile.
- * 
- * Issue #35: checks and marks provider reminders for qualifying bookings.
- */
-export async function listBookingsForProvider(
+async function hydrateProviderBookingRows(
   db: Db,
-  providerWalletAddress: string,
-  now: number = Math.floor(Date.now() / 1000),
+  profile: NonNullable<Awaited<ReturnType<typeof getProviderProfileByWallet>>>,
+  rows: ReadonlyArray<{ booking: BookingRow; slotStartsAt: number | null }>,
+  now: number,
 ): Promise<ProviderBookingListItem[]> {
-  const profile = await getProviderProfileByWallet(db, providerWalletAddress);
-  if (!profile) {
-    throw new NotAProviderError();
-  }
-  const rows = await listBookingRowsForProvider(db, profile.id);
   if (rows.length === 0) return [];
+  const staffNames = new Map((await listStaffForProvider(db, profile.id)).map((member) => [member.id, member.displayName]));
 
   const lifecycleByBooking = await getEscrowLifecycleForBookings(
     db,
@@ -3021,16 +5065,146 @@ export async function listBookingsForProvider(
     }
   }
 
-  const items: ProviderBookingListItem[] = rows.map(({ booking, slotStartsAt }) => ({
-    ...toBookingListItemBase(booking, slotStartsAt, lifecycleByBooking.get(booking.id), now, remindersShown.has(booking.id)),
+  const stale = await isTrustlessWorkUnavailable();
+  return rows.map(({ booking, slotStartsAt }) => ({
+    ...toBookingListItemBase(booking, slotStartsAt, lifecycleByBooking.get(booking.id), now, remindersShown.has(booking.id), stale),
     clientWalletAddress: booking.clientWalletAddress,
     clientEmail: booking.clientEmail ?? null,
     intakeAnswers: parseIntakeAnswers(booking.intakeAnswers),
     inPersonBalance: toInPersonBalanceView(booking),
     receivingAddress: profile.walletAddress,
+    staffId: booking.staffId ?? null,
+    staffName: booking.staffId ? (staffNames.get(booking.staffId) ?? null) : null,
   }));
-  items.sort((a, b) => compareByAppointmentDate(a, b, now));
+}
+
+/**
+ * `GET /me/bookings`: every booking the caller's own wallet is the client
+ * on, across every provider (the spec's own "Always" rule), ordered by
+ * appointment date. Isolation rests entirely on
+ * {@link listBookingRowsForClient}'s own `WHERE client_wallet_address = ?`
+ * -- this function never filters by anything else, so another wallet's rows
+ * can never leak in here.
+ *
+ * Issue #35: checks and marks client reminders for qualifying bookings.
+ */
+export async function listBookingsForClient(
+  db: Db,
+  clientWalletAddress: string,
+  now: number = systemClock.nowSeconds(),
+): Promise<ClientBookingListItem[]> {
+  const rows = await listBookingRowsForClient(db, clientWalletAddress);
+  const items = await hydrateClientBookingRows(db, rows, now);
+  items.sort((a, b) => compareByAppointmentDate(a, b, now) || a.id.localeCompare(b.id));
   return items;
+}
+
+/** Issue #332: bounded, cursor-paginated read for `GET /me/bookings`. */
+export async function listBookingsForClientPage(
+  db: Db,
+  clientWalletAddress: string,
+  pagination: PaginationParams,
+  now: number = systemClock.nowSeconds(),
+): Promise<PaginatedResult<ClientBookingListItem>> {
+  const scope = `me:bookings:${clientWalletAddress}`;
+  const after = pagination.cursor
+    ? decodeCursor(pagination.cursor, scope, isBookingAppointmentCursorKey)
+    : undefined;
+  const anchorNow = after?.anchorNow ?? now;
+  const { rows, hasMore } = await listBookingRowsForClientPage(db, clientWalletAddress, {
+    limit: pagination.limit,
+    anchorNow,
+    after,
+  });
+  const items = await hydrateClientBookingRows(db, rows, now);
+  const last = items.at(-1);
+  const nextCursor =
+    hasMore && last
+      ? encodeCursor<BookingAppointmentCursorKey>(scope, {
+          bucket: bookingAppointmentBucket(last.slotStartsAt, anchorNow),
+          slotStartsAt: last.slotStartsAt,
+          id: last.id,
+          anchorNow,
+        })
+      : null;
+  return { items, nextCursor };
+}
+
+/**
+ * `GET /me/provider/bookings`: every booking against the caller's own
+ * provider profile -- resolved from the caller's own wallet, never a
+ * caller-supplied id (the same discipline every other `/me/provider` route
+ * already follows), so another provider's bookings can never be requested
+ * through this function at all. Refuses {@link NotAProviderError} for a
+ * wallet with no provider profile.
+ *
+ * Issue #35: checks and marks provider reminders for qualifying bookings.
+ */
+export async function listBookingsForProvider(
+  db: Db,
+  providerWalletAddress: string,
+  now: number = systemClock.nowSeconds(),
+  /** Issue #359: only this member's bookings (`"none"` for the shop's own
+   * calendar); omitted lists every booking, as before. */
+  staffFilter?: string,
+): Promise<ProviderBookingListItem[]> {
+  const profile = await getProviderProfileByWallet(db, providerWalletAddress);
+  if (!profile) {
+    throw new NotAProviderError();
+  }
+  // Issue #246: a conflicted booking is left out of the shop's own schedule --
+  // the shop is not asked to serve two clients. It stays visible to the two
+  // clients and in the admin conflicts queue (`GET /admin/bookings/conflicts`).
+  let rows = (await listBookingRowsForProvider(db, profile.id)).filter((row) => row.booking.conflictedAt === null);
+  if (staffFilter !== undefined) {
+    rows = rows.filter(({ booking }) => (staffFilter === "none" ? booking.staffId === null : booking.staffId === staffFilter));
+  }
+  const items = await hydrateProviderBookingRows(db, profile, rows, now);
+  items.sort((a, b) => compareByAppointmentDate(a, b, now) || a.id.localeCompare(b.id));
+  return items;
+}
+
+/** Issue #332: bounded, cursor-paginated read for `GET /me/provider/bookings`. */
+export async function listBookingsForProviderPage(
+  db: Db,
+  providerWalletAddress: string,
+  pagination: PaginationParams,
+  now: number = systemClock.nowSeconds(),
+  /** Issue #359: only this member's bookings (`"none"` for the shop's own
+   * calendar); omitted lists every booking, as before. */
+  staffFilter?: string,
+): Promise<PaginatedResult<ProviderBookingListItem>> {
+  const profile = await getProviderProfileByWallet(db, providerWalletAddress);
+  if (!profile) {
+    throw new NotAProviderError();
+  }
+  const scope = `me:provider:bookings:${profile.id}${staffFilter !== undefined ? `:${staffFilter}` : ""}`;
+  const after = pagination.cursor
+    ? decodeCursor(pagination.cursor, scope, isBookingAppointmentCursorKey)
+    : undefined;
+  const anchorNow = after?.anchorNow ?? now;
+  const { rows, hasMore } = await listBookingRowsForProviderPage(
+    db,
+    profile.id,
+    {
+      limit: pagination.limit,
+      anchorNow,
+      after,
+    },
+    staffFilter,
+  );
+  const items = await hydrateProviderBookingRows(db, profile, rows, now);
+  const last = items.at(-1);
+  const nextCursor =
+    hasMore && last
+      ? encodeCursor<BookingAppointmentCursorKey>(scope, {
+          bucket: bookingAppointmentBucket(last.slotStartsAt, anchorNow),
+          slotStartsAt: last.slotStartsAt,
+          id: last.id,
+          anchorNow,
+        })
+      : null;
+  return { items, nextCursor };
 }
 
 export type SlotUnbookableReason = "past" | "too soon" | "buffered" | "held" | "closed" | "paused";
@@ -3049,7 +5223,7 @@ export async function getSlotUnbookableReason(
   db: Db,
   providerProfileId: string,
   slotStartsAt: number,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<SlotUnbookableReason | null> {
   const profile = await getProviderProfileById(db, providerProfileId);
   if (!profile) {
@@ -3097,6 +5271,13 @@ export async function getSlotUnbookableReason(
           or(
             and(isNotNull(bookings.escrowState), ne(bookings.escrowState, "refunded")),
             and(isNull(bookings.escrowState), gte(bookings.holdExpiresAt, now)),
+            // Issue #246: a submitted deploy inside the grace period still
+            // reserves the slot even after the hold clock passed.
+            and(
+              isNull(bookings.escrowState),
+              isNotNull(bookings.deploySubmittedAt),
+              gte(bookings.deploySubmittedAt, now - HOLD_DEPLOY_GRACE_SECONDS),
+            ),
           ),
         ),
       )
@@ -3134,10 +5315,14 @@ export interface DepositWeekTotals {
  * windowEnd]` -- a row with no slot, or outside the window, is in neither
  * total. Amounts are the bookings' own stored deposit amounts, summed with
  * `BigInt` (never a float). */
+/** Issue #245's stated rule: a split resolution counts each side's own
+ * amount -- the client share as `returned`, the provider share as
+ * `released`. A full outcome keeps counting the whole deposit. */
 export function computeDepositWeekTotals(
-  rows: Array<{ booking: Pick<BookingRow, "escrowState" | "depositAmount">; slotStartsAt: number | null }>,
+  rows: Array<{ booking: { id?: string; escrowState: BookingRow["escrowState"]; depositAmount: string }; slotStartsAt: number | null }>,
   windowStart: number,
   windowEnd: number,
+  resolutions?: Map<string, { outcome: DisputeOutcome; clientAmount: string | null; providerAmount: string | null }>,
 ): DepositWeekTotals {
   let returned = 0n;
   let released = 0n;
@@ -3145,10 +5330,16 @@ export function computeDepositWeekTotals(
     if (slotStartsAt === null || slotStartsAt <= windowStart || slotStartsAt > windowEnd) {
       continue;
     }
+    const decision = booking.id !== undefined ? resolutions?.get(booking.id) : undefined;
     if (booking.escrowState === "refunded") {
       returned += BigInt(booking.depositAmount);
     } else if (booking.escrowState === "released") {
-      released += BigInt(booking.depositAmount);
+      if (decision?.outcome === "split" && decision.clientAmount !== null && decision.providerAmount !== null) {
+        returned += BigInt(decision.clientAmount);
+        released += BigInt(decision.providerAmount);
+      } else {
+        released += BigInt(booking.depositAmount);
+      }
     }
   }
   return {
@@ -3163,7 +5354,7 @@ export function computeDepositWeekTotals(
 export async function getProviderDepositWeekTotals(
   db: Db,
   walletAddress: string,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<DepositWeekTotals> {
   const profile = await getProviderProfileByWallet(db, walletAddress);
   if (!profile) {
@@ -3171,6 +5362,7 @@ export async function getProviderDepositWeekTotals(
   }
   const windowStart = now - 7 * 24 * 60 * 60;
   const rows = await listBookingRowsForProviderInRange(db, profile.id, windowStart, now);
-  return computeDepositWeekTotals(rows, windowStart, now);
+  const resolutions = await getEscrowDisputeResolutionsForBookings(db, rows.map((row) => row.booking.id));
+  return computeDepositWeekTotals(rows, windowStart, now, resolutions);
 }
 

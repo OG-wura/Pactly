@@ -17,6 +17,7 @@
  * the credential and this module looks it up by id.
  */
 import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
 import {
   generateAuthenticationOptions,
   generateRegistrationOptions,
@@ -28,6 +29,7 @@ import {
   type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 
+import { clockFromMsFn, systemClock, type Clock } from "../clock.js";
 import { config } from "../config.js";
 import { createCustodialAccount, encryptSecret } from "../custodial/keys.js";
 import type { Db } from "../db/client.js";
@@ -37,11 +39,11 @@ import {
   getUserById,
   insertUserWithCredentialSync,
   insertWebauthnChallenge,
-  updatePasskeyCounter,
+  updatePasskeyCounterSync,
 } from "../db/users.js";
+import { passkeyCredentials } from "../db/schema.js";
 import { issuePactlyJwt } from "./challenge.js";
 import { PasskeyChallengeExpiredError, PasskeyInvalidError, PasskeyUnknownError } from "./errors.js";
-import { db } from "../db/client.js";
 
 const RP_NAME = "Pactly";
 /** How long a ceremony's challenge stays valid between `/options` and
@@ -61,8 +63,9 @@ const WAIT_MULTIPLIER_SECONDS = 30;
  * the limit the user is and the WAIT_MULTIPLIER_SECONDS constant. */
 function checkPasskeyFailureLimit(
   failedAttempts: number,
-  failuresResetAt: number | undefined,
-): { overLimit: boolean; waitMs: number | null } {
+  failuresResetAt: number | null,
+  now: number,
+): { overLimit: false; waitMs: null } | { overLimit: true; waitMs: number } {
   if (failedAttempts <= MAX_FAILED_ATTEMPTS) {
     return { overLimit: false, waitMs: null };
   }
@@ -73,21 +76,28 @@ function checkPasskeyFailureLimit(
   // Also factor in how long ago the counter was reset: if reset recently,
   // the wait is effectively the full amount; if reset long ago, we still
   // return the full wait but could optionally reduce it.
-  const now = Date.now();
   const timeSinceReset = now - (failuresResetAt ?? now);
+  void timeSinceReset;
   // If the counter was reset very recently (within the wait window),
   // we still return the full wait for simplicity.
   return { overLimit: true, waitMs };
 }
 
 export interface PasskeyDeps {
-  /** Epoch milliseconds -- defaults to `Date.now()`. A test's seam for
-   * challenge expiry. */
+  /** Injectable wall clock -- defaults to the composition root's clock. */
+  clock?: Clock;
+  /** Legacy epoch-ms callback -- prefer `clock`. */
   now?: () => number;
 }
 
+function resolvePasskeyClock(deps: PasskeyDeps): Clock {
+  if (deps.now) return clockFromMsFn(deps.now);
+  if (deps.clock) return deps.clock;
+  return systemClock;
+}
+
 function nowMs(deps: PasskeyDeps): number {
-  return deps.now ? deps.now() : Date.now();
+  return resolvePasskeyClock(deps).nowMs();
 }
 
 function cleanDisplayName(value: unknown): string {
@@ -123,14 +133,19 @@ export async function beginPasskeyRegistration(
     },
   });
   const registrationId = randomUUID();
-  await insertWebauthnChallenge(db, {
-    id: registrationId,
-    kind: "register",
-    challenge: options.challenge,
-    userId,
-    displayName,
-    expiresAt: nowMs(deps) + CHALLENGE_TTL_MS,
-  });
+  const clock = resolvePasskeyClock(deps);
+  await insertWebauthnChallenge(
+    db,
+    {
+      id: registrationId,
+      kind: "register",
+      challenge: options.challenge,
+      userId,
+      displayName,
+      expiresAt: clock.nowMs() + CHALLENGE_TTL_MS,
+    },
+    clock,
+  );
   return { registrationId, options };
 }
 
@@ -199,7 +214,7 @@ export async function finishPasskeyRegistration(
     throw new PasskeyInvalidError();
   }
 
-  return { token: await issuePactlyJwt(walletAddress), walletAddress };
+  return { token: await issuePactlyJwt(walletAddress, { clock: resolvePasskeyClock(deps) }), walletAddress };
 }
 
 export interface LoginOptionsResult {
@@ -216,12 +231,17 @@ export async function beginPasskeyLogin(db: Db, deps: PasskeyDeps = {}): Promise
     allowCredentials: [],
   });
   const loginId = randomUUID();
-  await insertWebauthnChallenge(db, {
-    id: loginId,
-    kind: "login",
-    challenge: options.challenge,
-    expiresAt: nowMs(deps) + CHALLENGE_TTL_MS,
-  });
+  const clock = resolvePasskeyClock(deps);
+  await insertWebauthnChallenge(
+    db,
+    {
+      id: loginId,
+      kind: "login",
+      challenge: options.challenge,
+      expiresAt: clock.nowMs() + CHALLENGE_TTL_MS,
+    },
+    clock,
+  );
   return { loginId, options };
 }
 
@@ -243,7 +263,7 @@ export async function finishPasskeyLogin(
     throw new PasskeyInvalidError();
   }
   const credential = await getPasskeyCredentialById(db, credentialId);
-  if (!credential) {
+  if (!credential || credential.walletContract) {
     throw new PasskeyUnknownError();
   }
 
@@ -288,16 +308,17 @@ export async function finishPasskeyLogin(
     // guarded anyway rather than issuing a JWT for nobody.
     throw new PasskeyUnknownError();
   }
-  await updatePasskeyCounter(db, credential.id, verification.authenticationInfo.newCounter);
+  updatePasskeyCounterSync(db, credential.id, verification.authenticationInfo.newCounter);
 
   // Issue #134: track failed passkey attempts; clear on success
+  const clock = resolvePasskeyClock(deps);
   if (credential.userId) {
     await db.update(passkeyCredentials)
-      .set({ failedAttempts: 0, failuresResetAt: Number(new Date()) })
+      .set({ failedAttempts: 0, failuresResetAt: clock.nowMs() })
       .where(eq(passkeyCredentials.id, credential.id));
   }
 
-  return { token: await issuePactlyJwt(user.walletAddress), walletAddress: user.walletAddress };
+  return { token: await issuePactlyJwt(user.walletAddress, { clock }), walletAddress: user.walletAddress };
 }
 
 /** Attempt to finish passkey login, with rate limiting on failures.
@@ -321,12 +342,14 @@ export async function finishPasskeyLoginWithLimit(
   }
 
   // Check failure limit before attempting verification
+  const clock = resolvePasskeyClock(deps);
   const failureCheck = checkPasskeyFailureLimit(
     credential.failedAttempts,
     credential.failuresResetAt,
+    clock.nowMs(),
   );
   if (failureCheck.overLimit) {
-    return { overLimit: true, waitMs: failureCheck.waitMs };
+    return { overLimit: true, waitMs: failureCheck.waitMs ?? 0 };
   }
 
   let verification;
@@ -335,16 +358,18 @@ export async function finishPasskeyLoginWithLimit(
   } catch (error) {
     if (error instanceof PasskeyInvalidError) {
       // Issue #134: increment failure counter on sign-in failure
+      const failedAt = clock.nowMs();
       await db.update(passkeyCredentials)
-        .set({ failedAttempts: credential.failedAttempts + 1, failuresResetAt: Number(new Date()) })
+        .set({ failedAttempts: credential.failedAttempts + 1, failuresResetAt: failedAt })
         .where(eq(passkeyCredentials.id, credential.id));
       // Check if we just exceeded the limit
       const newFailureCheck = checkPasskeyFailureLimit(
         credential.failedAttempts + 1,
-        Number(new Date()),
+        failedAt,
+        failedAt,
       );
       if (newFailureCheck.overLimit) {
-        return { overLimit: true, waitMs: newFailureCheck.waitMs };
+        return { overLimit: true, waitMs: newFailureCheck.waitMs ?? 0 };
       }
     }
     throw error;

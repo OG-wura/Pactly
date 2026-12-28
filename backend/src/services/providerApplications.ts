@@ -14,7 +14,9 @@
  */
 import { randomUUID } from "node:crypto";
 
+import { systemClock, type Clock } from "../clock.js";
 import { getCategoryById, type CategoryRow } from "../db/categories.js";
+import { appendAuditEntrySync, auditedTransaction } from "../db/auditLog.js";
 import type { Db } from "../db/client.js";
 import { insertAdminDecisionAuditSync } from "../db/adminDecisionAudit.js";
 import {
@@ -23,21 +25,27 @@ import {
   getProviderApplicationById,
   insertProviderApplication,
   listPendingProviderApplications,
-  setPendingProviderApplicationAdminNote,
+  listPendingProviderApplicationsPage,
+  setPendingProviderApplicationAdminNoteSync,
   updatePendingProviderApplication,
   type ProviderApplicationRow,
 } from "../db/providerApplications.js";
 import {
+  decodeCursor,
+  encodeCursor,
+  isTimestampIdCursorKey,
+  type PaginatedResult,
+  type PaginationParams,
+} from "../http/pagination.js";
+import {
   getProviderProfileByWallet,
   insertProviderProfile,
-  setProviderProfileApproved,
   setProviderProfileApprovedSync,
   updateProviderProfileFromApplication,
 } from "../db/providerProfiles.js";
 import type { ProviderApplicationState } from "../db/schema.js";
 import { requireUsdcTrustline, type UsdcTrustlineDeps } from "../anchor/trustline.js";
 import { computeDepositAmount, validateProviderRules } from "./profile.js";
-import { setProviderProfileApproved } from "../db/providerProfiles.js";
 
 const ASSET = "USDC";
 
@@ -252,10 +260,19 @@ async function categoryForRow(db: Db, row: ProviderApplicationRow): Promise<Cate
   return category;
 }
 
+export interface ApplyAsProviderDeps {
+  clock?: Clock;
+}
+
 /** `POST /me/provider/application`: validates, refuses a second live
  * application or an already-listed wallet, then records the application
  * and creates (or, after a rejection, rewrites) the unapproved profile. */
-export async function applyAsProvider(db: Db, walletAddress: string, input: ProviderApplicationInput): Promise<ProviderApplicationView> {
+export async function applyAsProvider(
+  db: Db,
+  walletAddress: string,
+  input: ProviderApplicationInput,
+  deps: ApplyAsProviderDeps = {},
+): Promise<ProviderApplicationView> {
   // Issue #125: refuse a wallet that isn't a Stellar G... address -- a
   // custodial passkey-kit wallet (C...) or anything else is never a wallet
   // this backend can hold a profile or an escrow deposit for.
@@ -287,7 +304,7 @@ export async function applyAsProvider(db: Db, walletAddress: string, input: Prov
     throw new AlreadyAProviderError();
   }
 
-  const now = Date.now();
+  const now = (deps.clock ?? systemClock).nowMs();
   const profileValues = {
     categoryId: input.categoryId,
     displayName: cleanText(input.name),
@@ -417,6 +434,30 @@ export async function listPendingApplications(db: Db): Promise<AdminProviderAppl
   return views;
 }
 
+/** Issue #332: bounded, cursor-paginated read of pending applications, oldest
+ * first (`created_at ASC, id ASC`). */
+export async function listPendingApplicationsPage(
+  db: Db,
+  pagination: PaginationParams,
+): Promise<PaginatedResult<AdminProviderApplicationView>> {
+  const scope = "admin:applications";
+  const after = pagination.cursor
+    ? decodeCursor(pagination.cursor, scope, isTimestampIdCursorKey)
+    : undefined;
+  const { rows, hasMore } = await listPendingProviderApplicationsPage(db, {
+    limit: pagination.limit,
+    after,
+  });
+  const items: AdminProviderApplicationView[] = [];
+  for (const row of rows) {
+    items.push(await buildAdminView(db, row));
+  }
+  const last = rows.at(-1);
+  const nextCursor =
+    hasMore && last ? encodeCursor(scope, { ts: last.createdAt, id: last.id }) : null;
+  return { items, nextCursor };
+}
+
 export type ProviderApplicationOutcome = "approve" | "reject";
 
 export interface DecideApplicationDeps {
@@ -424,6 +465,7 @@ export interface DecideApplicationDeps {
    * through -- defaults to the real anchor and Horizon reads, same shape as
    * `services/booking.ts`'s own `LockDepositDeps.usdcTrustline`. */
   usdcTrustline?: UsdcTrustlineDeps;
+  clock?: Clock;
 }
 
 /** `POST /admin/applications/:id/decide`. Approving puts the applicant's
@@ -470,11 +512,11 @@ export async function decideApplication(
     await requireUsdcTrustline(profile.walletAddress, deps.usdcTrustline);
   }
 
-  const decisionAt = Date.now();
+  const decisionAt = (deps.clock ?? systemClock).nowMs();
   const state: Exclude<ProviderApplicationState, "pending"> = outcome === "approve" ? "approved" : "rejected";
   const auditReason = outcome === "reject" ? cleanReason : cleanReason.length > 0 ? cleanReason : null;
 
-  db.transaction((tx) => {
+  auditedTransaction(db, (tx) => {
     if (outcome === "approve" && profile) {
       setProviderProfileApprovedSync(tx, profile.id, true);
     }
@@ -504,7 +546,12 @@ export async function decideApplication(
  * pending application. The note is trimmed; an empty (or missing) note
  * clears it. It is never returned to the applicant -- see
  * {@link AdminProviderApplicationView}. */
-export async function setApplicationAdminNote(db: Db, id: string, note: unknown): Promise<AdminProviderApplicationView> {
+export async function setApplicationAdminNote(
+  db: Db,
+  id: string,
+  note: unknown,
+  adminWallet: string,
+): Promise<AdminProviderApplicationView> {
   if (note !== null && note !== undefined && typeof note !== "string") {
     throw new InvalidProviderApplicationError({ note: "Note must be text." });
   }
@@ -519,7 +566,18 @@ export async function setApplicationAdminNote(db: Db, id: string, note: unknown)
   if (row.state !== "pending") {
     throw new ProviderApplicationDecidedError();
   }
-  const written = await setPendingProviderApplicationAdminNote(db, id, clean.length > 0 ? clean : null);
+  const written = auditedTransaction(db, (tx) => {
+    const changed = setPendingProviderApplicationAdminNoteSync(tx, id, clean.length > 0 ? clean : null);
+    if (changed) {
+      appendAuditEntrySync(tx, {
+        actorWallet: adminWallet,
+        role: "admin",
+        action: "admin.note-application",
+        target: { type: "application", id },
+      });
+    }
+    return changed;
+  });
   if (!written) {
     // Decided between the read above and this write.
     throw new ProviderApplicationDecidedError();
