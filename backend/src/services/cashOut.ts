@@ -589,7 +589,7 @@ export async function resumeCashOut(
     auditedTransaction(db, (tx) => {
       const current = getCashOutForProviderSync(tx, id, walletAddress);
       if (!current || !isOpenUnsent(current) || current.paymentBuiltHash !== row.paymentBuiltHash) return;
-      releaseCashOutBuiltHashSync(tx, id, {
+      const released = releaseCashOutBuiltHashSync(tx, id, {
         updatedAt: nowSeconds,
         status: mapped,
         reason:
@@ -599,6 +599,8 @@ export async function resumeCashOut(
               ? (anchorTx.message ?? "The bank transfer expired.")
               : null,
       });
+      // Issue #328: a refused move changed nothing, so nothing is audited.
+      if (!released) return;
       updateCashOutSync(tx, id, { anchorStatus: anchorTx.status, reservedAmount: null, updatedAt: nowSeconds });
       appendAuditEntrySync(tx, {
         actorWallet: null,
@@ -646,7 +648,7 @@ export async function resumeCashOut(
     ) {
       throw new CashOutStateError("This cash-out changed while it was being resumed. Try again.");
     }
-    updateCashOutSync(tx, id, {
+    const resumed = updateCashOutSync(tx, id, {
       status: "awaiting_signature",
       anchorStatus: anchorTx.status,
       moreInfoUrl: anchorTx.moreInfoUrl ?? current.moreInfoUrl,
@@ -658,6 +660,7 @@ export async function resumeCashOut(
       reconcileAttemptedAt: null,
       updatedAt: builtAt,
     });
+    if (!resumed) throw new CashOutStateError("This cash-out changed while it was being resumed. Try again.");
     appendAuditEntrySync(tx, {
       actorWallet: walletAddress,
       role: "provider",
@@ -707,7 +710,7 @@ export async function cancelCashOut(
     ) {
       throw new CashOutStateError("Only a cash-out that has not been sent can be cancelled.");
     }
-    updateCashOutSync(tx, id, {
+    const cancelled = updateCashOutSync(tx, id, {
       status: "failed",
       reason: "You cancelled this cash-out.",
       reservedAmount: null,
@@ -719,6 +722,7 @@ export async function cancelCashOut(
       cancelledAt: nowSeconds,
       updatedAt: nowSeconds,
     });
+    if (!cancelled) throw new CashOutStateError("Only a cash-out that has not been sent can be cancelled.");
     appendAuditEntrySync(tx, {
       actorWallet: walletAddress,
       role: "provider",
@@ -1158,7 +1162,7 @@ export async function pollCashOut(
     const status = mapAnchorStatus(row, tx.status);
     const nowSeconds = clock.nowSeconds();
     auditedTransaction(db, (dbTx) => {
-      updateCashOutSync(dbTx, id, {
+      const written = updateCashOutSync(dbTx, id, {
         anchorStatus: tx.status,
         status,
         reason:
@@ -1170,6 +1174,8 @@ export async function pollCashOut(
         moreInfoUrl: tx.moreInfoUrl ?? row.moreInfoUrl,
         updatedAt: nowSeconds,
       });
+      // Issue #328: a refused move changed nothing, so nothing is audited.
+      if (!written) return;
       if (status !== row.status && (status === "paid_out" || status === "failed" || status === "expired")) {
         appendAuditEntrySync(dbTx, {
           actorWallet: null,

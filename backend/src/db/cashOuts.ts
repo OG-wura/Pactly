@@ -6,6 +6,7 @@
  */
 import { and, desc, eq, inArray, isNotNull, isNull, ne, notInArray } from "drizzle-orm";
 
+import { guardLifecycleTransitionSync, type TransitionSource } from "./bookingTransitions.js";
 import type { Db, DbOrTx } from "./client.js";
 import { cashOuts, type CashOutState } from "./schema.js";
 import { recordCashOutFailedLedgerSync, recordCashOutSentLedgerSync } from "../services/providerLedger.js";
@@ -138,7 +139,21 @@ export interface CashOutPatch {
   updatedAt: number;
 }
 
-export function updateCashOutSync(db: DbOrTx, id: string, patch: CashOutPatch): void {
+/** Returns `false`, having written nothing, when the patch carries a status
+ * the transition table refuses (issue #328); the caller must then skip
+ * whatever it would have recorded about that move. */
+export function updateCashOutSync(
+  db: DbOrTx,
+  id: string,
+  patch: CashOutPatch,
+  source: TransitionSource = "reconciler",
+): boolean {
+  if (
+    patch.status !== undefined &&
+    guardLifecycleTransitionSync(db, { machine: "cash_out", id, to: patch.status, source }).status === "refused"
+  ) {
+    return false;
+  }
   db.update(cashOuts).set(patch).where(eq(cashOuts.id, id)).run();
   if (patch.status === "failed") {
     // Issue #355: a payout that fails after its transfer was sent appends the
@@ -146,6 +161,7 @@ export function updateCashOutSync(db: DbOrTx, id: string, patch: CashOutPatch): 
     // appends nothing (the helper looks for the sent entry).
     recordCashOutFailedLedgerSync(db, id, patch.updatedAt);
   }
+  return true;
 }
 
 /** Issue #249: records that a signed transfer envelope was relayed, before
@@ -163,7 +179,15 @@ export function releaseCashOutBuiltHashSync(
   db: DbOrTx,
   id: string,
   options: { updatedAt: number; status?: CashOutState; reason?: string | null },
-): void {
+  source: TransitionSource = "reconciler",
+): boolean {
+  // Issue #328: a status the transition table refuses writes nothing.
+  if (
+    options.status !== undefined &&
+    guardLifecycleTransitionSync(db, { machine: "cash_out", id, to: options.status, source }).status === "refused"
+  ) {
+    return false;
+  }
   db.update(cashOuts)
     .set({
       paymentBuiltHash: null,
@@ -176,11 +200,22 @@ export function releaseCashOutBuiltHashSync(
     })
     .where(eq(cashOuts.id, id))
     .run();
+  return true;
 }
 
 /** Issue #249: marks a cash-out sent from a confirmed on-chain transfer,
  * exactly once (guarded on no prior payment hash and not already paid_out). */
-export function markCashOutSentSync(db: DbOrTx, id: string, txHash: string, sentAt: number): boolean {
+export function markCashOutSentSync(
+  db: DbOrTx,
+  id: string,
+  txHash: string,
+  sentAt: number,
+  source: TransitionSource = "reconciler",
+): boolean {
+  // Issue #328: checked against the transition table first.
+  if (guardLifecycleTransitionSync(db, { machine: "cash_out", id, to: "sent", source }).status === "refused") {
+    return false;
+  }
   const result = db
     .update(cashOuts)
     .set({

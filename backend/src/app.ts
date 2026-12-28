@@ -17,6 +17,7 @@ import { Hono } from "hono";
 import { systemClock, type Clock } from "./clock.js";
 import { Account, Asset, StrKey } from "@stellar/stellar-sdk";
 import type { HorizonAccountBalances, SwapPathFinder } from "./payments/swap.js";
+import { getRefusedTransitionCounts } from "./db/bookingTransitions.js";
 import { listJobStatus } from "./db/jobs.js";
 import { JOB_NAMES } from "./jobs/registry.js";
 import type { Context, Next } from "hono";
@@ -4288,7 +4289,7 @@ app.get("/bookings/:id/ics", requireAuth, async (c) => {
   // jobs that have never run are listed too, and rows left by a job since
   // removed from the code are flagged `registered: false`.
   app.get("/admin/jobs", requireAuth, requireAdmin, (c) => {
-    return c.json({ jobs: listJobStatus(db, JOB_NAMES, clock.nowMs()) });
+    return c.json({ jobs: listJobStatus(db, JOB_NAMES, clock.nowMs()), refusedTransitions: getRefusedTransitionCounts() });
   });
 
   app.post("/admin/applications/:id/decide", requireAuth, requireAdmin, async (c) => {

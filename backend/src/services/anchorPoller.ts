@@ -194,7 +194,7 @@ async function applyCashOutStatus(db: Db, row: CashOutRow, anchorStatus: string,
 
   // Same write and audit entry as the cash-out view's own refresh.
   auditedTransaction(db, (tx) => {
-    updateCashOutSync(tx, row.id, {
+    const written = updateCashOutSync(tx, row.id, {
       anchorStatus,
       status,
       reason:
@@ -207,6 +207,9 @@ async function applyCashOutStatus(db: Db, row: CashOutRow, anchorStatus: string,
       ...(isTerminal ? { reservedAmount: null, paymentBuiltXdr: null } : {}),
       updatedAt: nowSeconds,
     });
+    // Issue #328: a refused move changed nothing, so neither the funds ledger
+    // nor the audit log records it.
+    if (!written) return;
     if (status === "failed" || status === "expired") {
       insertFundLedgerSync(tx, {
         walletAddress: row.providerWalletAddress,

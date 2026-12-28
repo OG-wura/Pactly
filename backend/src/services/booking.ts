@@ -135,7 +135,7 @@ import {
 } from "../db/bookingSeries.js";
 import { createBookings, type ChainCallDeps, type CreateBookingsArgs, type CreateBookingsItem, type ContractCallResult } from "../chain/client.js";
 import { DEFAULT_PROVIDER_TIMEZONE, isValidTimeZone, weeklyOccurrenceStarts, zonedDateString } from "./timezone.js";
-import { correctInPersonBalanceOnceSync, updateIntakeAnswersWhileHold } from "../db/bookings.js";
+import { correctInPersonBalanceOnceSync, updateIntakeAnswersWhileHold, withdrawDisputeToLockedSync } from "../db/bookings.js";
 import {
   applyIntakeAnswerEdit,
   missingRequiredIntakeAnswers,
@@ -2374,14 +2374,12 @@ export async function withdrawDispute(
   }
   
   // Withdraw the dispute: clear the pending dispute fields and set escrowState back to "locked"
-  await db.update(bookings).set({
-    escrowState: "locked",
-    escrowDisputeTxHash: null,
-    pendingDisputeReason: null,
-    pendingDisputeOpenerWallet: null,
-    pendingDisputeOpenerRole: null,
-    escrowDisputeSubmittedAt: null,
-  }).where(eq(bookings.id, bookingId));
+  // Issue #328: checked against the transition table at write time; a booking
+  // that left "disputed" since it was read above is refused like one that
+  // was already resolved, and nothing is recorded.
+  if (!withdrawDisputeToLockedSync(db, bookingId)) {
+    throw new DisputeAlreadyResolvedError();
+  }
   
   // Record the withdrawal in escrow_dispute_openings (preserving the note)
   const opening = await getEscrowDisputeOpening(db, bookingId);
@@ -2552,7 +2550,7 @@ export async function releaseDeposit(
     // this mirrors evidence the reconciler has already recorded, never
     // invents a chain transition (AD-1).
     auditedTransaction(db, (tx) => {
-      if (updateEscrowStateIfNotTerminalSync(tx, bookingId, "released")) {
+      if (updateEscrowStateIfNotTerminalSync(tx, bookingId, "released", undefined, "user_action")) {
         appendAuditEntrySync(tx, {
           actorWallet: null,
           role: "system",

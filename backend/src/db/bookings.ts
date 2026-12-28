@@ -7,6 +7,7 @@
 import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 
 import { systemClock } from "../clock.js";
+import { guardLifecycleTransitionSync, type TransitionSource } from "./bookingTransitions.js";
 import type { BookingAppointmentCursorKey } from "../http/pagination.js";
 import type { Db, DbOrTx } from "./client.js";
 import { FIELD_CONTEXTS, clientEmailHash, fieldCrypto, isEncryptedFieldValue } from "./fieldCrypto.js";
@@ -543,7 +544,15 @@ export function updateEscrowStateSync(
   id: string,
   escrowState: EscrowState,
   now: number = systemClock.nowSeconds(),
+  source: TransitionSource = "event_worker",
 ): void {
+  // Issue #328: checked against the transition table first; a refused move
+  // writes nothing (a missing booking still throws, as before).
+  const guard = guardLifecycleTransitionSync(db, { machine: "escrow", id, to: escrowState, source });
+  if (guard.status === "refused") {
+    if (guard.reason === "not_found") throw new TypeError(`No booking exists with id "${id}"`);
+    return;
+  }
   // Issue #266: stamp when the booking became final; retention counts from
   // here. Only the first terminal write counts (later writes keep it).
   const result =
@@ -588,7 +597,12 @@ export function updateEscrowStateIfNotTerminalSync(
   id: string,
   escrowState: EscrowState,
   now: number = systemClock.nowSeconds(),
+  source: TransitionSource = "reconciler",
 ): boolean {
+  // Issue #328: checked against the transition table first.
+  if (guardLifecycleTransitionSync(db, { machine: "escrow", id, to: escrowState, source }).status === "refused") {
+    return false;
+  }
   const result = db
     .update(bookings)
     .set(
@@ -604,6 +618,32 @@ export function updateEscrowStateIfNotTerminalSync(
     )
     .run();
   return result.changes > 0;
+}
+
+/** `withdrawDispute`'s own write: clears the pending dispute fields and moves
+ * `escrowState` back to `"locked"`. Issue #328: checked against the
+ * transition table first; returns `false`, having written nothing, when the
+ * move is refused (the booking is no longer disputed). */
+export function withdrawDisputeToLockedSync(
+  db: DbOrTx,
+  id: string,
+  source: TransitionSource = "user_action",
+): boolean {
+  if (guardLifecycleTransitionSync(db, { machine: "escrow", id, to: "locked", source }).status === "refused") {
+    return false;
+  }
+  db.update(bookings)
+    .set({
+      escrowState: "locked",
+      escrowDisputeTxHash: null,
+      pendingDisputeReason: null,
+      pendingDisputeOpenerWallet: null,
+      pendingDisputeOpenerRole: null,
+      escrowDisputeSubmittedAt: null,
+    })
+    .where(eq(bookings.id, id))
+    .run();
+  return true;
 }
 
 /** Story 3.8: sets the client's private note on a booking (up to 500 chars).
@@ -677,7 +717,18 @@ export async function setLateNote(db: Db, id: string, note: string | null): Prom
 /** The backend's own write path for the balance side of AD-3. Touches
  * `balanceState` alone -- never `escrowState`. Throws if `id` matches no
  * row, rather than silently writing nothing. */
-export async function updateBalanceState(db: Db, id: string, balanceState: BalanceState): Promise<void> {
+export async function updateBalanceState(
+  db: Db,
+  id: string,
+  balanceState: BalanceState,
+  source: TransitionSource = "admin",
+): Promise<void> {
+  // Issue #328: checked against the transition table first.
+  const guard = guardLifecycleTransitionSync(db, { machine: "balance", id, to: balanceState, source });
+  if (guard.status === "refused") {
+    if (guard.reason === "not_found") throw new TypeError(`No booking exists with id "${id}"`);
+    return;
+  }
   const result = await db.update(bookings).set({ balanceState }).where(eq(bookings.id, id));
   if (result.changes === 0) {
     throw new TypeError(`No booking exists with id "${id}"`);
@@ -1214,7 +1265,16 @@ export function clearSwapQuoteSync(db: DbOrTx, id: string): void {
  * treats a `false` here as a real failure (the payment already landed on
  * chain but could not be recorded), never a silent success, since its own
  * re-check just before submitting already ruled out the ordinary case. */
-export function markBalancePaidPlatformSync(db: DbOrTx, id: string, txHash: string): boolean {
+export function markBalancePaidPlatformSync(
+  db: DbOrTx,
+  id: string,
+  txHash: string,
+  source: TransitionSource = "user_action",
+): boolean {
+  // Issue #328: checked against the transition table first.
+  if (guardLifecycleTransitionSync(db, { machine: "balance", id, to: "paid_platform", source }).status === "refused") {
+    return false;
+  }
   const result = db
     .update(bookings)
     .set({
@@ -1252,7 +1312,15 @@ export function markBalancePaidPlatformSync(db: DbOrTx, id: string, txHash: stri
  * moment earlier). Returns `false` (never throws) when the row was no
  * longer `"unpaid"` -- the caller re-reads and refuses with the row's
  * actual current state. */
-export function markBalancePaidCashIfUnpaidSync(db: DbOrTx, id: string): boolean {
+export function markBalancePaidCashIfUnpaidSync(
+  db: DbOrTx,
+  id: string,
+  source: TransitionSource = "user_action",
+): boolean {
+  // Issue #328: checked against the transition table first.
+  if (guardLifecycleTransitionSync(db, { machine: "balance", id, to: "paid_cash", source }).status === "refused") {
+    return false;
+  }
   const result = db
     .update(bookings)
     .set({
