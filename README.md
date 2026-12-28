@@ -399,6 +399,21 @@ frontend/           # React + TypeScript + Vite
 scripts/            # testnet account/trustline funding (npm run setup:testnet)
 ```
 
+## HTTP API
+
+The [OpenAPI document](docs/openapi.json) is generated from the routes
+registered in `backend/src/app.ts`: paths, methods, path and query
+parameters, authentication and the response shapes the handlers return,
+including CSV and calendar downloads. Request bodies are documented for the
+routes listed in `backend/src/http/requestSchemas.ts`; other routes that read
+a JSON body are documented as accepting a JSON object.
+`frontend/src/api/openapi.generated.ts` holds the TypeScript types generated
+from that document.
+
+Run `npm run openapi -w backend` after editing a route or a request schema.
+`npm run openapi:check -w backend` (also run by the backend tests) fails when
+the committed files are stale.
+
 ## What's built
 
 Built against [`sprint-status.yaml`](docs/bmad-output/implementation-artifacts/sprint-status.yaml) and each story's own spec frontmatter — a row is "Built" only when both agree and the actual code (routes, services, frontend screens) backs them up.
