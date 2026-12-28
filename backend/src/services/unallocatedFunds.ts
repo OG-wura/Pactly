@@ -4,6 +4,7 @@ import { sumPendingWithdrawalReservations } from "../db/fundLedger.js";
 import { resolveUsdcAsset, type ResolveUsdcAssetOptions, type UsdcAsset } from "../anchor/usdc.js";
 import { Horizon } from "@stellar/stellar-sdk";
 import { config } from "../config.js";
+import { systemClock } from "../clock.js";
 
 export interface UnallocatedFundsView {
   balance: string;
@@ -57,7 +58,7 @@ export async function getUnallocatedFunds(
   const read = deps.readBalance ?? defaultReadBalance;
   const account = await read(walletAddress, usdc.code, usdc.issuer);
   const balance = integerUnits(account.balance) ?? 0n;
-  const now = deps.now ?? Math.floor(Date.now() / 1000);
+  const now = deps.now ?? systemClock.nowSeconds();
 
   const openHolds = await listOpenHoldsForClient(db, walletAddress, now);
   // A hold whose anchor transfer has not completed yet means the client's

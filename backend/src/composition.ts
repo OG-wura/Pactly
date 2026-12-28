@@ -7,6 +7,7 @@
  * production objects and replaces only the seams a test needs.
  */
 import { config as appConfig, type Config } from "./config.js";
+import { systemClock, type Clock } from "./clock.js";
 import type { AppDependencies } from "./app.js";
 import type { RunnerDependencies, ReconcilerDependencies } from "./runner.js";
 import type { Db } from "./db/client.js";
@@ -21,7 +22,10 @@ function productionLog(message: string): void {
   console.error(message);
 }
 
-export function productionRateLimitSettings(cfg: Config = appConfig): AppDependencies["rateLimit"] {
+export function productionRateLimitSettings(
+  cfg: Config = appConfig,
+  clock: Clock = systemClock,
+): AppDependencies["rateLimit"] {
   return {
     discovery: { max: cfg.rateLimitDiscoveryMax, windowSeconds: cfg.rateLimitWindowSeconds },
     booking: { max: cfg.rateLimitBookingMax, windowSeconds: cfg.rateLimitWindowSeconds },
@@ -29,7 +33,8 @@ export function productionRateLimitSettings(cfg: Config = appConfig): AppDepende
     sponsorWallet: { max: cfg.rateLimitSponsorWalletMax, windowSeconds: cfg.rateLimitWindowSeconds },
     trustProxy: cfg.trustProxy,
     store: defaultRateLimitStore,
-    now: Date.now,
+    clock,
+    now: () => clock.nowMs(),
   };
 }
 
@@ -43,9 +48,14 @@ export function productionReconcilerDependencies(cfg: Config = appConfig): Recon
 }
 
 /** Builds every production dependency of the HTTP app from `config`. */
-export function productionAppDependencies(db: Db, cfg: Config = appConfig): AppDependencies {
+export function productionAppDependencies(
+  db: Db,
+  cfg: Config = appConfig,
+  clock: Clock = systemClock,
+): AppDependencies {
   return {
     db,
+    clock,
     escrowAdapter: defaultEscrowAdapter,
     reconcilerPlatformAddress: cfg.trustlessWorkPlatformAddress,
     reconcilerListEscrows: realListEscrows(),
@@ -60,7 +70,7 @@ export function productionAppDependencies(db: Db, cfg: Config = appConfig): AppD
     accountReadyDeps: {},
     rateFetchImpl: undefined,
     usdcTrustlineDeps: {},
-    rateLimit: productionRateLimitSettings(cfg),
+    rateLimit: productionRateLimitSettings(cfg, clock),
     isShuttingDown: () => false,
     idempotency: {},
     passkeySponsorAvailable: true,
@@ -105,10 +115,15 @@ async function runLiveNativeReconciler(db: Db, cfg: Config, log: (message: strin
 }
 
 /** Builds every production dependency of the background runner from `config`. */
-export function productionRunnerDependencies(db: Db, cfg: Config = appConfig): RunnerDependencies {
+export function productionRunnerDependencies(
+  db: Db,
+  cfg: Config = appConfig,
+  clock: Clock = systemClock,
+): RunnerDependencies {
   const log = productionLog;
   return {
     db,
+    clock,
     log,
     reconciler: productionReconcilerDependencies(cfg),
     anchorFetch: undefined,
@@ -120,7 +135,7 @@ export function productionRunnerDependencies(db: Db, cfg: Config = appConfig): R
     runNativeReconciler: () => runLiveNativeReconciler(db, cfg, log),
     jobs: undefined,
     owner: newOwnerId(),
-    now: Date.now,
+    now: () => clock.nowMs(),
     random: Math.random,
     maintenance: undefined,
   };

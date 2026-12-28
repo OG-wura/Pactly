@@ -1,7 +1,14 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiDelete, apiGet, apiPost, apiPut, ApiError } from "../client";
 import { queryKeys, STALE_TIMES, pollWhile } from "../keys";
 import { applyMutationInvalidations } from "../mutations";
+import {
+  DEFAULT_LIST_PAGE_LIMIT,
+  buildPaginatedPath,
+  mergePaginatedPages,
+  type PaginatedListOptions,
+} from "../../lib/pagination";
 import type * as T from "../types";
 import type { Session } from "../../wallet";
 // Type aliases so the moved hook bodies keep their original names.
@@ -129,13 +136,27 @@ export function useApplicationDepositPreview(
   });
 }
 
-export function useAdminApplications(session: Session | undefined) {
-  return useQuery({
-    queryKey: queryKeys.admin.applications(session?.walletAddress),
-    queryFn: ({ signal }) => apiGet<AdminApplicationsResponse>("/admin/applications", session?.token, { signal }),
+export function useAdminApplications(session: Session | undefined, options: PaginatedListOptions = {}) {
+  const limit = options.limit ?? DEFAULT_LIST_PAGE_LIMIT;
+  const query = useInfiniteQuery({
+    queryKey: queryKeys.admin.applications(session?.walletAddress, limit),
+    staleTime: STALE_TIMES.admin,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) =>
+      apiGet<AdminApplicationsResponse>(
+        buildPaginatedPath("/admin/applications", { limit, cursor: pageParam }),
+        session?.token,
+        { signal },
+      ),
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
     enabled: Boolean(session),
     retry: false,
   });
+  const items = useMemo(
+    () => mergePaginatedPages(query.data?.pages, (application) => application.id),
+    [query.data?.pages],
+  );
+  return { ...query, items, applications: items };
 }
 
 export function decideProviderApplication(

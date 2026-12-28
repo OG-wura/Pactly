@@ -4,6 +4,7 @@
  * every route) so a test or seed script shortcut can never become part of
  * a production path. See issue #334.
  */
+import { systemClock, type Clock } from "../clock.js";
 import type { Db } from "../db/client.js";
 import { insertBooking } from "../db/bookings.js";
 import { generateBookingId } from "../services/booking.js";
@@ -28,7 +29,11 @@ export interface CreateBookingHoldInput {
 /** Plain, unconditional hold insert for tests and seed data. The real
  * entry point for a client-facing hold is `holdSlot` in
  * `services/booking.ts`. */
-export async function createBookingHold(db: Db, input: CreateBookingHoldInput): Promise<string> {
+export async function createBookingHold(
+  db: Db,
+  input: CreateBookingHoldInput,
+  clock: Clock = systemClock,
+): Promise<string> {
   const bookingId = input.bookingId ?? generateBookingId();
   await insertBooking(db, {
     id: bookingId,
@@ -40,7 +45,7 @@ export async function createBookingHold(db: Db, input: CreateBookingHoldInput): 
     cancelDeadline: input.cancelDeadline,
     slotId: input.slotId,
     holdExpiresAt: input.holdExpiresAt,
-    createdAt: Date.now(),
+    createdAt: clock.nowMs(),
   });
   return bookingId;
 }

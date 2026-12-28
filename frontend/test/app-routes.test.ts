@@ -42,36 +42,44 @@ function withFakeSessionStorage(session: { token: string; walletAddress: string 
 test("the saved-shops path matches its route and renders the signed-out state", () => {
   assert.equal(matchAppRoute("/me/saved").path, "/me/saved");
 
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  withFakeSessionStorage(undefined, () => {
-    const html = renderToStaticMarkup(
-      createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        createElement(MemoryRouter, { initialEntries: ["/me/saved"] }, createElement(SessionProvider, null, createElement(MySavedShopsPage))),
-      ),
-    );
-    assert.ok(html.includes("Saved shops"));
-    assert.ok(html.includes("Sign in to see your saved shops"));
-  });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  try {
+    withFakeSessionStorage(undefined, () => {
+      const html = renderToStaticMarkup(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(MemoryRouter, { initialEntries: ["/me/saved"] }, createElement(SessionProvider, null, createElement(MySavedShopsPage))),
+        ),
+      );
+      assert.ok(html.includes("Saved shops"));
+      assert.ok(html.includes("Sign in to see your saved shops"));
+    });
+  } finally {
+    queryClient.clear();
+  }
 });
 
 test("the saved-shops empty state links to discovery", () => {
   const session = { token: "test-token", walletAddress: "GCLIENTSAVEDSHOPTEST" };
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(["saved-shops", session.walletAddress], { shops: [] });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  try {
+    queryClient.setQueryData(["saved-shops", session.walletAddress], { shops: [] });
 
-  withFakeSessionStorage(session, () => {
-    const html = renderToStaticMarkup(
-      createElement(
-        QueryClientProvider,
-        { client: queryClient },
-        createElement(MemoryRouter, { initialEntries: ["/me/saved"] }, createElement(SessionProvider, null, createElement(MySavedShopsPage))),
-      ),
-    );
-    assert.ok(html.includes("No saved shops yet"));
-    assert.ok(html.includes('href="/discover"'));
-  });
+    withFakeSessionStorage(session, () => {
+      const html = renderToStaticMarkup(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(MemoryRouter, { initialEntries: ["/me/saved"] }, createElement(SessionProvider, null, createElement(MySavedShopsPage))),
+        ),
+      );
+      assert.ok(html.includes("No saved shops yet"));
+      assert.ok(html.includes('href="/discover"'));
+    });
+  } finally {
+    queryClient.clear();
+  }
 });
 
 test("panel and admin routes are marked as requiring a session", () => {

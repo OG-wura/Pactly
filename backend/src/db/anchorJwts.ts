@@ -5,6 +5,7 @@
  */
 import { eq } from "drizzle-orm";
 
+import { systemClock } from "../clock.js";
 import type { Db } from "./client.js";
 import { FIELD_CONTEXTS, fieldCrypto } from "./fieldCrypto.js";
 import { anchorJwts } from "./schema.js";
@@ -32,7 +33,7 @@ export interface UpsertAnchorJwt {
  * exchange for the same wallet replaces the row in place -- there is never
  * more than one cached anchor JWT per wallet. */
 export async function upsertAnchorJwt(db: Db, values: UpsertAnchorJwt): Promise<void> {
-  const updatedAt = values.updatedAt ?? Date.now();
+  const updatedAt = values.updatedAt ?? systemClock.nowMs();
   const storedJwt = fieldCrypto().encrypt(values.jwt, FIELD_CONTEXTS.anchorJwt);
   await db
     .insert(anchorJwts)

@@ -5,6 +5,7 @@
  * env from `testConfigEnv.ts`) and replaces only the seams a test needs.
  */
 import { createApp, type App, type AppDependencies, type AppRateLimitSettings } from "../src/app.js";
+import { clockFromMsFn } from "../src/clock.js";
 import { productionAppDependencies, productionRunnerDependencies } from "../src/composition.js";
 import {
   runRunnerTicksOnce,
@@ -22,7 +23,7 @@ export type TestAppOverrides = Partial<Omit<AppDependencies, "rateLimit">> & {
 };
 
 export function createTestApp(db: Db, overrides: TestAppOverrides = {}): App {
-  const production = productionAppDependencies(db);
+  const production = productionAppDependencies(db, undefined, overrides.clock);
   const { rateLimit, ...rest } = overrides;
   return createApp({
     ...production,
@@ -50,7 +51,8 @@ function testRunnerDependencies(db: Db, overrides: TestRunnerOverrides = {}): Ru
     listEscrows,
     ...rest
   } = overrides;
-  const production = productionRunnerDependencies(db);
+  const resolvedClock = overrides.clock ?? (overrides.now ? clockFromMsFn(overrides.now) : undefined);
+  const production = productionRunnerDependencies(db, undefined, resolvedClock);
   const reconciler: ReconcilerDependencies = {
     ...production.reconciler,
     ...reconcilerOverrides,
@@ -62,6 +64,8 @@ function testRunnerDependencies(db: Db, overrides: TestRunnerOverrides = {}): Ru
     ...production,
     owner: newOwnerId(),
     ...rest,
+    clock: resolvedClock ?? production.clock,
+    now: overrides.now ?? production.now,
     reconciler,
     ...(budgetMs !== undefined ? { budgetMs } : {}),
   };

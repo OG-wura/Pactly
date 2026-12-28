@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 
+import { systemClock, type Clock } from "../clock.js";
 import type { Db } from "../db/client.js";
 import { MAX_PENDING_HOLDS_PER_WALLET } from "../db/bookings.js";
 import { providerProfiles, waitlistEntries, waitlistEvents } from "../db/schema.js";
@@ -100,6 +101,7 @@ export interface JoinWaitlistInput {
 }
 
 export interface JoinWaitlistDeps {
+  clock?: Clock;
   now?: number;
 }
 
@@ -151,7 +153,7 @@ async function hasOpenSlotsOnDate(db: Db, providerProfileId: string, date: strin
  * - Does not hold a slot or take a deposit.
  */
 export async function joinWaitlist(db: Db, input: JoinWaitlistInput, deps: JoinWaitlistDeps = {}): Promise<WaitlistEntry> {
-  const now = deps.now ?? Math.floor(Date.now() / 1000);
+  const now = deps.now ?? (deps.clock ?? systemClock).nowSeconds();
 
   if (!isValidWaitlistDate(input.date)) {
     throw new InvalidWaitlistDateError(input.date);
@@ -533,7 +535,7 @@ export async function leaveWaitlist(
   providerProfileId: string,
   clientWalletAddress: string,
   date?: string,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<number> {
   const rows = db.all<{ id: string; status: string; offered_slot_id: string | null; slot_starts_at: number | null }>(sql`
     SELECT w.id AS id, w.status AS status, w.offered_slot_id AS offered_slot_id,
@@ -582,7 +584,7 @@ export async function listWaitlistForProvider(db: Db, providerProfileId: string)
 export function matchWaitlistForBookingSlotSync(
   db: Db,
   bookingId: string,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): WaitlistOffer | null {
   const rows = db.all<{
     provider_profile_id: string;

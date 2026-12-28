@@ -227,7 +227,7 @@ export function makeAdminDispute(overrides: Partial<AdminDisputeListItem> = {}):
 }
 
 export function makeAdminDisputesResponse(disputes: AdminDisputeListItem[] = [makeAdminDispute()]): AdminDisputesResponse {
-  return { disputes };
+  return { items: disputes, nextCursor: null, disputes };
 }
 
 export function makeApplication(overrides: Partial<ProviderApplication> = {}): ProviderApplication {

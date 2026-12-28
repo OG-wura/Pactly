@@ -34,6 +34,7 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 
 import { CHALLENGE_ACCEPTANCE_GRACE_SECONDS, CHALLENGE_TIMEOUT_SECONDS } from "../auth/challenge.js";
+import { systemClock } from "../clock.js";
 import { config } from "../config.js";
 import type { Db } from "../db/client.js";
 import {
@@ -261,7 +262,7 @@ function purgeBookingField(
 /** Runs one purge: auth rows past expiry plus margin, then per-field
  * booking retention. Writes one summary row per table (never on dry run). */
 export function runPurge(db: Db, options: PurgeOptions = {}): PurgeResult {
-  const nowMs = options.nowMs ?? Date.now();
+  const nowMs = options.nowMs ?? systemClock.nowMs();
   const dryRun = options.dryRun ?? false;
   const batchSize = Math.max(1, options.batchSize ?? 500);
   const safetyMarginMs = options.safetyMarginMs ?? config.purgeSafetyMarginHours * 60 * 60 * 1000;

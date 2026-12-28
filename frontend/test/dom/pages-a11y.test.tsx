@@ -60,8 +60,9 @@ test("booking page passes the accessibility audit", async () => {
 });
 
 test("my bookings page passes the accessibility audit", async () => {
+  const item = makeClientBookingListItem();
   const api = createFakeApi()
-    .on("GET", "/me/bookings", () => ({ body: { bookings: [makeClientBookingListItem()] } }))
+    .on("GET", "/me/bookings", () => ({ body: { items: [item], nextCursor: null, bookings: [item] } }))
     .on("GET", "/rate", () => ({ body: makeRate() }));
   cleanups.push(api.install());
   const wallet = createFakeWallet();
@@ -76,9 +77,10 @@ test("my bookings page passes the accessibility audit", async () => {
 });
 
 test("panel bookings page passes the accessibility audit", async () => {
+  const item = makeProviderBookingListItem();
   const api = createFakeApi()
     .on("GET", "/me/provider/bookings", () => ({
-      body: { bookings: [makeProviderBookingListItem()], trustline: { hasTrustline: true } },
+      body: { items: [item], nextCursor: null, bookings: [item], trustline: { hasTrustline: true } },
     }))
     .on("GET", "/me/provider", () => ({ body: makeProviderProfile() }))
     .on("GET", "/me/provider/deposit-week-totals", () => ({
