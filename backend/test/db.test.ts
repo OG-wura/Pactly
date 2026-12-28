@@ -5,12 +5,19 @@
  * amount at the top of the range stored and read back as the identical
  * string, with no precision lost.
  */
+import "./testConfigEnv.js";
 import { randomUUID } from "node:crypto";
+import { fork } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync, writeSync, closeSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { eq } from "drizzle-orm";
+import { is } from "drizzle-orm";
+import { SQLiteTable, getTableConfig } from "drizzle-orm/sqlite-core";
 
 import { getBookingById, updateBalanceState, updateEscrowContractId, updateEscrowState } from "../src/db/bookings.js";
 import { getProviderProfileById, updateProviderProfileRules } from "../src/db/providerProfiles.js";
@@ -20,8 +27,29 @@ import { getCursor, setCursor } from "../src/db/cursor.js";
 import { getProcessedEvent, insertProcessedEventIfNew } from "../src/db/processedEvents.js";
 import * as schema from "../src/db/schema.js";
 import { providerApplications, reviews } from "../src/db/schema.js";
-import { runMigrations } from "../src/db/migrations.js";
+import {
+  runMigrations,
+  getVersion,
+  LATEST,
+  NewerDatabaseError,
+  runMigration,
+  hasColumn,
+  type Migration,
+} from "../src/db/migrations.js";
 import { processEvent } from "../src/chain/event-worker.js";
+import { openDatabase } from "../src/db/client.js";
+import {
+  acquireServerLock,
+  backupDatabase,
+  checkFileIntegrity,
+  DatabaseInUseError,
+  IntegrityCheckError,
+  listBackups,
+  NewerSchemaError,
+  restoreDatabase,
+  writeRotatingBackup,
+} from "../src/db/maintenance.js";
+import { startTestRunner } from "./appHelper.js";
 import { closeDatabase, fakeChainEvent, openTestDatabase, randomBookingId, seedBooking, seedCategory } from "./helpers.js";
 
 /** 2^127 - 1: the top of the signed i128 range the contract's deposit
@@ -616,6 +644,703 @@ test("escrow_dispute_openings round-trips through the Drizzle schema, including 
     assert.equal(rows[0]?.reason, "disagreement");
     assert.equal(rows[0]?.suggestedOutcome, null);
     assert.equal(rows[0]?.openedByWallet, "GOPENERWALLET");
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("issue #267: raw column values are not plain text after accessor writes, and the batch migration converts a plain fixture", async () => {
+  const result = openTestDatabase();
+  try {
+    const { sql } = await import("drizzle-orm");
+    const { isEncryptedFieldValue } = await import("../src/db/fieldCrypto.js");
+    const { countPlainFieldValues, migratePlainFieldValues } = await import("../src/db/fieldCryptoMigration.js");
+    const { setAnchorDeposit, setBookingNote, setLateNote, updateClientEmail, updateEscrowState } = await import(
+      "../src/db/bookings.js"
+    );
+
+    const bookingId = await seedBooking(result);
+    await updateClientEmail(result.db, bookingId, "raw@example.com");
+    await setBookingNote(result.db, bookingId, "raw private note");
+    await updateEscrowState(result.db, bookingId, "locked");
+    await setLateNote(result.db, bookingId, "raw late note");
+    await setAnchorDeposit(result.db, bookingId, {
+      id: `anchor-${bookingId}`,
+      status: "pending_user_transfer_start",
+      bankDetailsJson: JSON.stringify({ iban: "TR00 RAW" }),
+      updatedAt: 1_700_000_000,
+    });
+    await upsertAnchorJwt(result.db, {
+      walletAddress: "GRAWJWT",
+      jwt: "raw.jwt.value",
+      expiresAt: Date.now() + 60_000,
+    });
+
+    const raw = result.db.all<Record<string, string | null>>(sql`
+      SELECT client_email, note, late_note, anchor_deposit_bank_details
+      FROM bookings WHERE id = ${bookingId}
+    `)[0]!;
+    for (const column of ["client_email", "note", "late_note", "anchor_deposit_bank_details"] as const) {
+      assert.ok(isEncryptedFieldValue(raw[column] ?? null), `${column} must not be readable as plain text`);
+    }
+    assert.ok(!JSON.stringify(raw).includes("raw@example.com"));
+    assert.ok(!JSON.stringify(raw).includes("TR00 RAW"));
+    const rawJwt = result.db.all<{ jwt: string }>(
+      sql`SELECT jwt FROM anchor_jwts WHERE wallet_address = 'GRAWJWT'`,
+    )[0]!;
+    assert.ok(isEncryptedFieldValue(rawJwt.jwt));
+
+    // A plain fixture row (pre-#267 data) is reported, then converted.
+    const plainId = await seedBooking(result);
+    result.db.run(sql`
+      UPDATE bookings SET client_email = 'plain@example.com', client_email_hash = NULL,
+        note = 'plain fixture note', late_note = NULL, anchor_deposit_bank_details = NULL
+      WHERE id = ${plainId}
+    `);
+    assert.equal(countPlainFieldValues(result.db).reduce((sum, c) => sum + c.converted, 0), 2);
+    const migrated = migratePlainFieldValues(result.db, { batchSize: 1 });
+    assert.equal(migrated.totalConverted, 2);
+    assert.equal(countPlainFieldValues(result.db).reduce((sum, c) => sum + c.converted, 0), 0);
+    assert.equal((await getBookingById(result.db, plainId))?.clientEmail, "plain@example.com");
+    assert.equal((await getBookingById(result.db, plainId))?.note, "plain fixture note");
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Issue #263: file-backed databases -- concurrency, backup, integrity
+// ---------------------------------------------------------------------------
+
+function tempDir(): string {
+  return mkdtempSync(join(tmpdir(), "pactly-db-"));
+}
+
+function countCategories(path: string): number {
+  const sqlite = new Database(path, { readonly: true });
+  try {
+    return (sqlite.prepare(`SELECT COUNT(*) AS n FROM categories`).get() as { n: number }).n;
+  } finally {
+    sqlite.close();
+  }
+}
+
+function insertCategories(sqlite: Database.Database, prefix: string, count: number): void {
+  const insert = sqlite.prepare(`INSERT INTO categories (id, name, slug) VALUES (?, ?, ?)`);
+  for (let i = 0; i < count; i += 1) insert.run(`${prefix}-${i}`, `${prefix} ${i}`, `${prefix}-${i}`);
+}
+
+test("a file database opens with write-ahead logging, a busy timeout and synchronous=NORMAL", () => {
+  const directory = tempDir();
+  try {
+    const opened = openDatabase(join(directory, "pactly.db"), { busyTimeoutMs: 4_321 });
+    try {
+      assert.equal(opened.sqlite.pragma("journal_mode", { simple: true }), "wal");
+      assert.equal(opened.sqlite.pragma("busy_timeout", { simple: true }), 4_321);
+      assert.equal(opened.sqlite.pragma("synchronous", { simple: true }), 1);
+    } finally {
+      closeDatabase(opened);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("in-memory databases and the serverless ephemeral copy get no write-ahead log", () => {
+  const memory = openDatabase(":memory:");
+  try {
+    assert.equal(memory.sqlite.pragma("journal_mode", { simple: true }), "memory");
+  } finally {
+    closeDatabase(memory);
+  }
+  const directory = tempDir();
+  try {
+    const path = join(directory, "copy.sqlite");
+    // A file that was last opened by a server is in WAL mode on disk...
+    closeDatabase(openDatabase(path));
+    const ephemeral = openDatabase(path, { ephemeral: true });
+    try {
+      // ...and the ephemeral open takes it back to a single-file journal.
+      assert.equal(ephemeral.sqlite.pragma("journal_mode", { simple: true }), "delete");
+      insertCategories(ephemeral.sqlite, "e", 3);
+    } finally {
+      closeDatabase(ephemeral);
+    }
+    assert.equal(existsSync(`${path}-wal`), false);
+    assert.equal(countCategories(path), 3);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("db.transaction() takes the write lock up front (IMMEDIATE), so a competing writer queues rather than failing halfway", () => {
+  const directory = tempDir();
+  try {
+    const path = join(directory, "pactly.db");
+    const a = openDatabase(path);
+    const b = new Database(path, { timeout: 0 });
+    try {
+      a.db.transaction(() => {
+        // Nothing written yet, but the lock is already ours.
+        assert.throws(() => b.prepare("BEGIN IMMEDIATE").run(), /database is locked/);
+      });
+      b.prepare("BEGIN IMMEDIATE").run();
+      b.prepare("ROLLBACK").run();
+    } finally {
+      b.close();
+      closeDatabase(a);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("two processes reading then writing the same file concurrently both succeed", async () => {
+  const directory = tempDir();
+  const rows = 150;
+  try {
+    const path = join(directory, "pactly.db");
+    const opened = openDatabase(path);
+    const child = fork(join(import.meta.dirname, "fixtures", "concurrentWriter.ts"), [path, "child", String(rows)], {
+      execArgv: ["--import", "tsx"],
+      stdio: ["ignore", "inherit", "inherit", "ipc"],
+    });
+    const messages: Array<{ ready?: boolean; written?: number; error?: string | null }> = [];
+    const done = new Promise<{ written: number; error: string | null }>((resolve, reject) => {
+      child.on("message", (message: { ready?: boolean; written?: number; error?: string | null }) => {
+        messages.push(message);
+        if (message.written !== undefined) resolve({ written: message.written, error: message.error ?? null });
+      });
+      child.on("error", reject);
+      child.on("exit", (code) => {
+        if (!messages.some((message) => message.written !== undefined)) reject(new Error(`writer exited with ${code}`));
+      });
+    });
+    await new Promise<void>((resolve) => child.once("message", () => resolve()));
+    child.send("go");
+    let written = 0;
+    let firstError: string | null = null;
+    const insert = opened.sqlite.prepare(`INSERT INTO categories (id, name, slug) VALUES (?, ?, ?)`);
+    const count = opened.sqlite.prepare(`SELECT COUNT(*) AS n FROM categories`);
+    for (let i = 0; i < rows; i += 1) {
+      try {
+        opened.db.transaction(() => {
+          count.get();
+          const settle = Date.now() + 1;
+          while (Date.now() < settle) {
+            // let the other process commit in between
+          }
+          insert.run(`parent-${i}`, `parent ${i}`, `parent-${i}`);
+          const until = Date.now() + 3;
+          while (Date.now() < until) {
+            // hold the lock
+          }
+        });
+        written += 1;
+      } catch (error) {
+        firstError ??= (error as Error).message;
+      }
+      if (i % 10 === 0) await new Promise((resolve) => setImmediate(resolve));
+    }
+    const childResult = await done;
+    closeDatabase(opened);
+    assert.equal(firstError, null);
+    assert.equal(childResult.error, null);
+    assert.equal(written, rows);
+    assert.equal(childResult.written, rows);
+    assert.equal(countCategories(path), rows * 2);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("closing checkpoints the write-ahead log into the main file", () => {
+  const directory = tempDir();
+  try {
+    const path = join(directory, "pactly.db");
+    const opened = openDatabase(path);
+    insertCategories(opened.sqlite, "c", 200);
+    assert.ok(statSync(`${path}-wal`).size > 0);
+    closeDatabase(opened);
+    assert.ok(!existsSync(`${path}-wal`) || statSync(`${path}-wal`).size === 0);
+    assert.equal(countCategories(path), 200);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a backup taken during another connection's open write transaction is consistent and excludes the uncommitted rows", async () => {
+  const directory = tempDir();
+  try {
+    const path = join(directory, "pactly.db");
+    const writer = openDatabase(path);
+    const reader = openDatabase(path);
+    try {
+      insertCategories(writer.sqlite, "committed", 50);
+      writer.sqlite.prepare("BEGIN IMMEDIATE").run();
+      insertCategories(writer.sqlite, "uncommitted", 500);
+      const destination = join(directory, "backup.sqlite");
+      await backupDatabase(reader.sqlite, destination);
+      writer.sqlite.prepare("COMMIT").run();
+
+      checkFileIntegrity(destination, { full: true });
+      const backup = new Database(destination, { readonly: true });
+      try {
+        const ids = (backup.prepare(`SELECT id FROM categories ORDER BY id`).all() as Array<{ id: string }>).map((row) => row.id);
+        assert.equal(ids.length, 50);
+        assert.ok(ids.every((id) => id.startsWith("committed-")));
+      } finally {
+        backup.close();
+      }
+      assert.equal(countCategories(path), 550);
+    } finally {
+      closeDatabase(reader);
+      closeDatabase(writer);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a backup that fails part-way leaves no partial file and keeps the earlier backups", async () => {
+  const directory = tempDir();
+  try {
+    const opened = openDatabase(join(directory, "pactly.db"));
+    try {
+      const backups = join(directory, "backups");
+      const first = await writeRotatingBackup(opened.sqlite, backups, 5, new Date("2026-01-01T00:00:00Z"));
+      // The destination name is taken by a directory: the final rename fails.
+      const blocked = join(backups, "blocked.sqlite");
+      mkdirSync(blocked);
+      await assert.rejects(backupDatabase(opened.sqlite, blocked));
+      const left = readdirNames(backups);
+      assert.deepEqual(left.sort(), [first.path.split("/").pop(), "blocked.sqlite"].sort());
+    } finally {
+      closeDatabase(opened);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+function readdirNames(directory: string): string[] {
+  return listBackups(directory)
+    .map((path) => path.split("/").pop()!)
+    .concat(existsSync(join(directory, "blocked.sqlite")) ? ["blocked.sqlite"] : []);
+}
+
+test("rotating backups keep only the newest N and never touch other files", async () => {
+  const directory = tempDir();
+  try {
+    const opened = openDatabase(join(directory, "pactly.db"));
+    const backups = join(directory, "backups");
+    mkdirSync(backups);
+    writeFileSync(join(backups, "notes.txt"), "keep me");
+    try {
+      for (let day = 1; day <= 5; day += 1) {
+        await writeRotatingBackup(opened.sqlite, backups, 3, new Date(`2026-01-0${day}T12:00:00Z`));
+      }
+    } finally {
+      closeDatabase(opened);
+    }
+    const names = listBackups(backups).map((path) => path.split("/").pop());
+    assert.deepEqual(names, ["pactly-20260103T120000000Z.sqlite", "pactly-20260104T120000000Z.sqlite", "pactly-20260105T120000000Z.sqlite"]);
+    assert.equal(readFileSync(join(backups, "notes.txt"), "utf8"), "keep me");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+/** A closed, multi-page database file with a page in the middle overwritten. */
+function corruptedDatabase(directory: string): string {
+  const path = join(directory, "corrupt.db");
+  const opened = openDatabase(path);
+  insertCategories(opened.sqlite, "row", 3_000);
+  closeDatabase(opened);
+  const pageSize = 4_096;
+  const pages = statSync(path).size / pageSize;
+  const fd = openSync(path, "r+");
+  try {
+    const garbage = Buffer.alloc(pageSize, 0xa5);
+    for (let page = Math.floor(pages / 2); page < Math.floor(pages / 2) + 3; page += 1) writeSync(fd, garbage, 0, pageSize, page * pageSize);
+  } finally {
+    closeSync(fd);
+  }
+  return path;
+}
+
+test("a corrupted file fails the integrity check", () => {
+  const directory = tempDir();
+  try {
+    const path = corruptedDatabase(directory);
+    assert.throws(() => checkFileIntegrity(path), IntegrityCheckError);
+    const notADatabase = join(directory, "junk.db");
+    writeFileSync(notADatabase, "not a database at all");
+    assert.throws(() => checkFileIntegrity(notADatabase), IntegrityCheckError);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("the runner's scheduled integrity check reports a damaged database, and its backup tick writes backups", async () => {
+  const directory = tempDir();
+  try {
+    const sound = openDatabase(join(directory, "sound.db"));
+    const backups = join(directory, "backups");
+    const failures: IntegrityCheckError[] = [];
+    const runner = startTestRunner(sound.db, {
+      log: () => undefined,
+      reconcilerConfigComplete: () => false,
+      reconcilerIntervalMs: 60_000,
+      holdExpiryIntervalMs: 60_000,
+      maintenance: { sqlite: sound.sqlite, backupDir: backups, backupIntervalMs: 10, backupKeep: 2, integrityIntervalMs: 10, onIntegrityFailure: (error) => failures.push(error) },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    await runner.stop();
+    assert.deepEqual(failures, []);
+    assert.equal(listBackups(backups).length, 2);
+
+    const damagedPath = corruptedDatabase(directory);
+    const damaged = new Database(damagedPath);
+    const seen: IntegrityCheckError[] = [];
+    const watcher = startTestRunner(sound.db, {
+      log: () => undefined,
+      reconcilerConfigComplete: () => false,
+      reconcilerIntervalMs: 60_000,
+      holdExpiryIntervalMs: 60_000,
+      maintenance: { sqlite: damaged, integrityIntervalMs: 10, onIntegrityFailure: (error) => seen.push(error) },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await watcher.stop();
+    damaged.close();
+    // The runner keeps its job leases in this database, so it closes last.
+    closeDatabase(sound);
+    assert.ok(seen.length > 0, "the damaged database must be reported");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("restore verifies the backup, keeps the replaced file, and upgrades a backup from an older schema", async () => {
+  const directory = tempDir();
+  try {
+    const live = join(directory, "pactly.db");
+    const source = openDatabase(join(directory, "source.db"));
+    insertCategories(source.sqlite, "backed-up", 7);
+    // An older version's schema: a column added since is missing.
+    source.sqlite.exec(`ALTER TABLE bookings DROP COLUMN client_reminder_silenced`);
+    const backup = join(directory, "backup.sqlite");
+    await backupDatabase(source.sqlite, backup);
+    closeDatabase(source);
+
+    const current = openDatabase(live);
+    insertCategories(current.sqlite, "live", 2);
+    closeDatabase(current);
+
+    const { previousPath } = restoreDatabase(backup, live, new Date("2026-02-01T00:00:00Z"));
+    assert.ok(previousPath && existsSync(previousPath));
+    assert.equal(countCategories(previousPath!), 2);
+    assert.equal(countCategories(live), 7);
+    const restored = new Database(live, { readonly: true });
+    try {
+      const columns = (restored.prepare(`PRAGMA table_info(bookings)`).all() as Array<{ name: string }>).map((c) => c.name);
+      assert.ok(columns.includes("client_reminder_silenced"), "the older backup must be migrated forward");
+    } finally {
+      restored.close();
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("restore refuses a corrupt backup, a newer-schema backup, and a database a running server holds -- leaving the live file untouched", async () => {
+  const directory = tempDir();
+  try {
+    const live = join(directory, "pactly.db");
+    const current = openDatabase(live);
+    insertCategories(current.sqlite, "live", 3);
+    closeDatabase(current);
+    const before = readFileSync(live);
+
+    assert.throws(() => restoreDatabase(corruptedDatabase(directory), live), IntegrityCheckError);
+
+    const newer = openDatabase(join(directory, "newer.db"));
+    newer.sqlite.exec(`ALTER TABLE bookings ADD COLUMN from_the_future TEXT`);
+    newer.sqlite.exec(`CREATE TABLE future_things (id TEXT PRIMARY KEY)`);
+    closeDatabase(newer);
+    assert.throws(() => restoreDatabase(join(directory, "newer.db"), live), (error: unknown) => {
+      assert.ok(error instanceof NewerSchemaError);
+      assert.deepEqual([...error.unknown].sort(), ["column bookings.from_the_future", "table future_things"]);
+      return true;
+    });
+
+    const good = openDatabase(join(directory, "good.db"));
+    closeDatabase(good);
+    const lock = acquireServerLock(live);
+    try {
+      assert.throws(() => restoreDatabase(join(directory, "good.db"), live), DatabaseInUseError);
+    } finally {
+      lock.release();
+    }
+    assert.ok(readFileSync(live).equals(before));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Issue #260: versioned, ordered migrations
+// ---------------------------------------------------------------------------
+
+function tableNames(sqlite: Database.Database): Set<string> {
+  return new Set(
+    (sqlite
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`)
+      .all() as Array<{ name: string }>).map((row) => row.name),
+  );
+}
+
+function columnInfo(sqlite: Database.Database, table: string): Map<string, { notnull: number; dflt_value: unknown; pk: number }> {
+  const info = new Map<string, { notnull: number; dflt_value: unknown; pk: number }>();
+  for (const row of sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+    name: string;
+    notnull: number;
+    dflt_value: unknown;
+    pk: number;
+  }>) {
+    info.set(row.name, { notnull: row.notnull, dflt_value: row.dflt_value, pk: row.pk });
+  }
+  return info;
+}
+
+function drizzleTables() {
+  const tables: Array<{ name: string; columns: Array<{ name: string; notNull: boolean; hasDefault: boolean }> }> = [];
+  for (const value of Object.values(schema)) {
+    if (!is(value, SQLiteTable)) continue;
+    const config = getTableConfig(value);
+    tables.push({
+      name: config.name,
+      columns: config.columns.map((column) => ({
+        name: column.name,
+        notNull: Boolean(column.notNull),
+        hasDefault: Boolean(column.hasDefault),
+      })),
+    });
+  }
+  return tables;
+}
+
+test("a fresh database is migrated to the latest version and carries every table", () => {
+  const result = openTestDatabase();
+  try {
+    assert.equal(getVersion(result.sqlite), LATEST, "fresh database is stamped at the latest version");
+    const tables = tableNames(result.sqlite);
+    for (const drizzleTable of drizzleTables()) {
+      assert.ok(tables.has(drizzleTable.name), `missing table ${drizzleTable.name}`);
+    }
+    // The baseline migration creates every table from schema.ts.
+    assert.ok(tables.has("bookings"));
+    assert.ok(tables.has("audit_log"));
+    assert.ok(tables.has("schema_version"), "the schema_version bookkeeping table exists");
+    // Indexes from the baseline are present.
+    const indexes = new Set(
+      (result.sqlite
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'index'`)
+        .all() as Array<{ name: string }>).map((row) => row.name),
+    );
+    assert.ok(indexes.has("idx_bookings_open_escrow"));
+    assert.ok(indexes.has("idx_provider_profiles_discoverable"));
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("an old-fixture database with no version table is stamped and upgraded without losing objects", async () => {
+  const sqlite = new Database(":memory:");
+  try {
+    sqlite.pragma("foreign_keys = ON");
+    // A pre-versioning database: an old bookings shape (pre-Story 2.6) with
+    // none of the later columns and no schema_version table at all.
+    sqlite.exec(`CREATE TABLE categories (id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE)`);
+    sqlite.exec(`CREATE TABLE provider_profiles (
+      id TEXT PRIMARY KEY, wallet_address TEXT NOT NULL UNIQUE, category_id TEXT NOT NULL REFERENCES categories(id),
+      bio TEXT NOT NULL DEFAULT '', session_format TEXT NOT NULL, session_length_minutes INTEGER NOT NULL,
+      price_amount TEXT NOT NULL, deposit_rate_bps INTEGER NOT NULL, cancellation_window_hours INTEGER NOT NULL,
+      is_approved INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+    )`);
+    sqlite.exec(`CREATE TABLE bookings (
+      id TEXT PRIMARY KEY, provider_profile_id TEXT NOT NULL REFERENCES provider_profiles(id),
+      client_wallet_address TEXT NOT NULL, token_address TEXT NOT NULL, deposit_amount TEXT NOT NULL,
+      balance_amount TEXT NOT NULL DEFAULT '0', cancel_deadline INTEGER NOT NULL, escrow_state TEXT,
+      balance_state TEXT NOT NULL DEFAULT 'unpaid', created_at INTEGER NOT NULL
+    )`);
+
+    const categoryId = randomUUID();
+    sqlite.prepare(`INSERT INTO categories (id, name, slug) VALUES (?, 'Consulting', ?)`).run(categoryId, `c-${categoryId}`);
+    const providerProfileId = randomUUID();
+    sqlite
+      .prepare(
+        `INSERT INTO provider_profiles
+          (id, wallet_address, category_id, session_format, session_length_minutes, price_amount, deposit_rate_bps, cancellation_window_hours, created_at)
+         VALUES (?, ?, ?, 'video', 50, '10000000', 2000, 24, ?)`,
+      )
+      .run(providerProfileId, `GPROVIDER${providerProfileId.replace(/-/g, "").toUpperCase()}`, categoryId, Date.now());
+    const bookingId = randomBookingId();
+    sqlite
+      .prepare(
+        `INSERT INTO bookings (id, provider_profile_id, client_wallet_address, token_address, deposit_amount, cancel_deadline, created_at)
+         VALUES (?, ?, 'GCLIENTOLD', 'CTOKENOLD', '1000000', ?, ?)`,
+      )
+      .run(bookingId, providerProfileId, Math.floor(Date.now() / 1000) + 3600, Date.now());
+
+    runMigrations(sqlite);
+
+    // Stamped at the latest version, and every baseline column is present.
+    assert.equal(getVersion(sqlite), LATEST);
+    for (const column of [
+      "escrow_contract_id",
+      "client_reminder_silenced",
+      "escrow_entry_archived",
+      "intake_answers",
+    ]) {
+      assert.ok(hasColumn(sqlite, "bookings", column), `expected ${column} to be added by the baseline migration`);
+    }
+    // The pre-existing row survives unchanged.
+    const db = drizzle(sqlite, { schema });
+    const booking = await getBookingById(db, bookingId);
+    assert.equal(booking?.clientWalletAddress, "GCLIENTOLD", "the pre-existing row must survive the migration");
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("an old-fixture database already stamped at version 1 is upgraded and self-healed", () => {
+  const sqlite = new Database(":memory:");
+  try {
+    sqlite.pragma("foreign_keys = ON");
+    sqlite.exec(`CREATE TABLE categories (id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE)`);
+    // A realistic pre-versioning bookings shape (pre-3.4): every column the
+    // baseline indexes reference is present, but a later-added column is not.
+    sqlite.exec(`CREATE TABLE bookings (
+      id TEXT PRIMARY KEY, provider_profile_id TEXT NOT NULL REFERENCES provider_profiles(id),
+      client_wallet_address TEXT NOT NULL, token_address TEXT NOT NULL, deposit_amount TEXT NOT NULL,
+      balance_amount TEXT NOT NULL DEFAULT '0', cancel_deadline INTEGER NOT NULL, escrow_state TEXT,
+      balance_state TEXT NOT NULL DEFAULT 'unpaid', escrow_contract_id TEXT,
+      slot_id TEXT REFERENCES availability_slots(id), hold_expires_at INTEGER,
+      escrow_deploy_xdr TEXT, escrow_deploy_tx_hash TEXT, deploy_submitted_at INTEGER,
+      created_at INTEGER NOT NULL
+    )`);
+    // Simulate a database that was already stamped at version 1 by an earlier release.
+    sqlite.exec(`CREATE TABLE schema_version (version INTEGER NOT NULL)`);
+    sqlite.exec(`INSERT INTO schema_version (version) VALUES (1)`);
+
+    runMigrations(sqlite);
+
+    // Upgraded past version 1 to the latest (migration 12 adds the
+    // waitlist/purge/field-encryption schema), and the missing later
+    // baseline column was added by self-heal.
+    assert.equal(getVersion(sqlite), LATEST);
+    assert.ok(hasColumn(sqlite, "bookings", "client_email_hash"));
+    assert.ok(hasColumn(sqlite, "waitlist_entries", "status"));
+    assert.ok(hasColumn(sqlite, "bookings", "client_reminder_silenced"));
+    assert.ok(hasColumn(sqlite, "bookings", "escrow_entry_archived"));
+    assert.ok(hasColumn(sqlite, "bookings", "swap_quote_path"), "pending swap-path migration added its column");
+    assert.ok(hasColumn(sqlite, "bookings", "swap_max_send_amount"));
+    assert.ok(hasColumn(sqlite, "bookings", "swap_expires_at"));
+    assert.ok(hasColumn(sqlite, "bookings", "swap_built_hash"));
+    assert.ok(tableNames(sqlite).has("cache_entries"), "pending cache migration created its table");
+    assert.ok(hasColumn(sqlite, "bookings", "series_id"));
+    assert.ok(tableNames(sqlite).has("booking_series"), "booking_series table is created by its migration");
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("a failing migration step rolls back to the previous version", () => {
+  const sqlite = new Database(":memory:");
+  try {
+    sqlite.exec(`CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)`);
+    sqlite.exec(`INSERT INTO schema_version (version) VALUES (1)`);
+
+    const failing: Migration = {
+      version: 2,
+      up: (inner) => {
+        inner.exec(`CREATE TABLE should_not_exist (id TEXT PRIMARY KEY)`);
+        throw new Error("migration boom");
+      },
+    };
+    assert.throws(() => runMigration(sqlite, failing), /migration boom/);
+
+    // Rolled back: the table never landed and the version did not advance.
+    assert.equal(getVersion(sqlite), 1);
+    const leftover = sqlite
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'should_not_exist'`)
+      .all();
+    assert.equal(leftover.length, 0, "a failed migration step leaves nothing behind");
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("a database newer than this code refuses to open with a clear error", () => {
+  const sqlite = new Database(":memory:");
+  try {
+    sqlite.exec(`CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)`);
+    sqlite.exec(`INSERT INTO schema_version (version) VALUES (${LATEST + 1})`);
+    assert.throws(
+      () => runMigrations(sqlite),
+      (error: unknown) => {
+        assert.ok(error instanceof NewerDatabaseError, "expected a NewerDatabaseError");
+        assert.equal((error as NewerDatabaseError).databaseVersion, LATEST + 1);
+        assert.equal((error as NewerDatabaseError).latest, LATEST);
+        assert.ok(
+          /database is at schema version/.test((error as Error).message),
+          "the error names both versions",
+        );
+        return true;
+      },
+    );
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("the migrated database matches Drizzle schema.ts: tables, columns, nullability and defaults", () => {
+  const result = openTestDatabase();
+  try {
+    const actualTables = tableNames(result.sqlite);
+    for (const drizzleTable of drizzleTables()) {
+      assert.ok(
+        actualTables.has(drizzleTable.name),
+        `table ${drizzleTable.name} declared in schema.ts is missing from the migrated database`,
+      );
+      const actualColumns = columnInfo(result.sqlite, drizzleTable.name);
+      const expectedNames = new Set(drizzleTable.columns.map((column) => column.name));
+      assert.deepEqual(
+        [...actualColumns.keys()].sort(),
+        [...expectedNames].sort(),
+        `column names for ${drizzleTable.name}`,
+      );
+      for (const column of drizzleTable.columns) {
+        const actual = actualColumns.get(column.name);
+        assert.ok(actual, `column ${drizzleTable.name}.${column.name} exists`);
+        // SQLite's `PRAGMA table_info` reports notnull=0 / dflt_value=null for
+        // PRIMARY KEY columns even though they're effectively non-nullable and
+        // auto-assigned rowids -- skip those checks for them.
+        if (actual.pk === 0) {
+          assert.equal(
+            actual.notnull,
+            column.notNull ? 1 : 0,
+            `${drizzleTable.name}.${column.name} nullability`,
+          );
+          assert.equal(
+            actual.dflt_value !== null,
+            column.hasDefault,
+            `${drizzleTable.name}.${column.name} default presence`,
+          );
+        }
+      }
+    }
   } finally {
     closeDatabase(result);
   }

@@ -14,6 +14,7 @@
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 
+import { clockFromSeconds, systemClock, type Clock } from "../clock.js";
 import { listBookingRowsForProvider } from "../db/bookings.js";
 import {
   countApprovedProvidersByCategory,
@@ -23,7 +24,7 @@ import {
   listApprovedProviderProfiles,
   listApprovedProviderProfilesForDiscover,
   setProviderProfileBookingsPaused,
-  setProviderProfileSuspension,
+  setProviderProfileSuspensionSync,
   updateProviderProfileRules,
   updateProviderProfileText as persistProviderProfileText,
   updateProviderProfileTimezone,
@@ -35,8 +36,10 @@ import {
   replaceFutureSlots,
   type AvailabilitySlotRow,
 } from "../db/availabilitySlots.js";
-import { listReviewsForProvider, toReviewView, type ReviewView } from "../db/reviews.js";
+import { getReviewTotalsByProvider, listReviewsForProvider, toReviewView, type ReviewView } from "../db/reviews.js";
+import { MIN_REVIEWS_FOR_CARD, summarizeReviews, type ReviewSummary } from "./reviewSummary.js";
 import { getCategoryById, getCategoryBySlug, listCategories, listVisibleCategories, type CategoryRow } from "../db/categories.js";
+import { appendAuditEntrySync, auditedTransaction } from "../db/auditLog.js";
 import type { Db } from "../db/client.js";
 import { providerProfiles } from "../db/schema.js";
 import {
@@ -50,8 +53,15 @@ import {
 } from "./availability.js";
 import { isWithinBookingWindow } from "./bookingWindow.js";
 import { type PublicDayHours, buildPublicHours } from "./publicHours.js";
-import { isValidTimeZone, zonedClock } from "./timezone.js";
+import {
+  DEFAULT_PROVIDER_TIMEZONE,
+  addLocalCalendarDaysInstant,
+  isValidTimeZone,
+  zonedClock,
+} from "./timezone.js";
 import { listProviderBreaks, replaceProviderBreaks } from "../db/providerBreaks.js";
+import { matchesSearchPrefix, normalizeSearchText } from "../lib/searchText.js";
+import { listActiveStaffByProviders, listStaffForProvider } from "../db/shopStaff.js";
 
 /** Pactly's only supported asset for now (matches `services/booking.ts`'s
  * own `DEPOSIT_ASSET_SYMBOL`). Every amount this module returns is shaped
@@ -79,7 +89,11 @@ export interface CreateProviderProfileInput {
   id?: string;
 }
 
-export async function createProviderProfile(db: Db, input: CreateProviderProfileInput): Promise<string> {
+export async function createProviderProfile(
+  db: Db,
+  input: CreateProviderProfileInput,
+  clock: Clock = systemClock,
+): Promise<string> {
   const category = await getCategoryById(db, input.categoryId);
   if (!category) {
     throw new TypeError(`No category exists with id "${input.categoryId}"`);
@@ -100,7 +114,7 @@ export async function createProviderProfile(db: Db, input: CreateProviderProfile
     depositRateBps: input.depositRateBps,
     cancellationWindowHours: input.cancellationWindowHours,
     isApproved: input.isApproved,
-    createdAt: Date.now(),
+    createdAt: clock.nowMs(),
   });
   return id;
 }
@@ -384,17 +398,19 @@ export function validateIntakeAnswers(input: UpdateProviderIntakeInput): Record<
 const SLOT_BOUNDARY_SECONDS = 15 * 60;
 const MAX_FUTURE_SLOTS = 500;
 const MAX_DAYS_AHEAD = 60;
-const PUBLIC_SLOTS_WINDOW_SECONDS = 30 * 24 * 60 * 60;
+const PUBLIC_SLOTS_WINDOW_DAYS = 30;
+const WEEKLY_PATTERN_WINDOW_DAYS = 7;
 
 /** The availability grid's bounds (the spec's I/O matrix): every slot must
- * be in the future, at most 60 days out, on a 15-minute boundary, and not
- * overlap another within `sessionLengthMinutes`; at most 500 slots total.
- * Returns a details object naming the offending values -- empty means
- * valid. */
+ * be in the future, at most 60 shop-local calendar days out, on a 15-minute
+ * boundary, and not overlap another within `sessionLengthMinutes`; at most
+ * 500 slots total. Returns a details object naming the offending values --
+ * empty means valid. */
 export function validateAvailabilitySlots(
   slots: number[],
   sessionLengthMinutes: number,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
+  timeZone: string = DEFAULT_PROVIDER_TIMEZONE,
 ): Record<string, unknown> {
   const details: Record<string, unknown> = {};
 
@@ -402,7 +418,7 @@ export function validateAvailabilitySlots(
     details.count = `At most ${MAX_FUTURE_SLOTS} slots may be saved at once (received ${slots.length}).`;
   }
 
-  const maxStartsAt = now + MAX_DAYS_AHEAD * 24 * 60 * 60;
+  const maxStartsAt = addLocalCalendarDaysInstant(now, MAX_DAYS_AHEAD, timeZone);
   const invalid = slots.filter(
     (slot) =>
       !Number.isInteger(slot) || slot <= now || slot > maxStartsAt || slot % SLOT_BOUNDARY_SECONDS !== 0,
@@ -426,6 +442,16 @@ export function validateAvailabilitySlots(
   }
 
   return details;
+}
+
+/** Issue #359: a staff member as the public sees them, with the times that
+ * member offers. Absent from a shop that has no staff. */
+export interface PublicStaffWithSlots {
+  id: string;
+  displayName: string;
+  bio: string;
+  /** UTC epoch seconds, ascending: this member's own offered starts. */
+  slots: number[];
 }
 
 export interface ProviderProfileView {
@@ -477,6 +503,13 @@ export interface ProviderProfileView {
   breaks?: ProviderBreak[];
   /** Issue #3: verified reviews, newest first (the db layer's own order). */
   reviews: ReviewView[];
+  /** Issue #358: average and count of the visible reviews. */
+  reviewSummary: ReviewSummary;
+  /** Issue #358: only on `GET /providers/:id`, true when the signed-in caller
+   * is this shop's owner (so the page can offer the reply form). */
+  viewerIsOwner?: boolean;
+  /** Issue #359: the shop's active staff members and their own offered times. */
+  staff?: PublicStaffWithSlots[];
 }
 
 /** The one place a `ProviderProfileRow` becomes an HTTP response -- shared
@@ -526,6 +559,7 @@ export function buildProviderProfileView(
     suspensionReason: profile.suspensionReason ?? null,
     slots: slots.map((slot) => (typeof slot === "number" ? slot : slot.startsAt)),
     reviews,
+    reviewSummary: summarizeReviews(reviews),
   };
 }
 
@@ -562,7 +596,7 @@ async function loadCategoryOrThrow(db: Db, categoryId: string, notFound: () => E
 export async function getPublicProviderProfile(
   db: Db,
   id: string,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
   callerWalletAddress?: string,
 ): Promise<ProviderProfileView> {
   const profile = await getProviderProfileById(db, id);
@@ -580,23 +614,52 @@ export async function getPublicProviderProfile(
     throw new ProviderNotFoundError();
   }
   const category = await loadCategoryOrThrow(db, profile.categoryId, () => new ProviderNotFoundError());
+  const publicWindowEnd = addLocalCalendarDaysInstant(now, PUBLIC_SLOTS_WINDOW_DAYS, profile.timezone);
   const offeredStarts = profile.bookingsPaused
     ? []
     : await listOfferedSlots(db, profile.id, {
         now,
-        withinSeconds: PUBLIC_SLOTS_WINDOW_SECONDS,
+        withinSeconds: Math.max(0, publicWindowEnd - now),
         sessionLengthMinutes: profile.sessionLengthMinutes,
         bufferMinutes: profile.bufferMinutes,
+        // Issue #359: notice is applied per calendar inside, so a member's own
+        // notice (when set) replaces the shop's.
+        minimumNoticeMinutes: profile.minimumNoticeMinutes ?? 0,
       });
-  const noticeSeconds = (profile.minimumNoticeMinutes ?? 0) * 60;
-  let visibleStarts = noticeSeconds > 0
-    ? offeredStarts.filter((startsAt) => startsAt >= now + noticeSeconds)
-    : offeredStarts;
-  visibleStarts = visibleStarts.filter((startsAt) =>
-    isWithinBookingWindow(startsAt, now, profile.maxBookingDaysAhead),
+  const visibleStarts = offeredStarts.filter((startsAt) =>
+    isWithinBookingWindow(startsAt, now, profile.maxBookingDaysAhead, profile.timezone),
   );
   const reviewRows = await listReviewsForProvider(db, profile.id);
-  return buildProviderProfileView(profile, category, visibleStarts, reviewRows.map(toReviewView));
+  const view: ProviderProfileView = {
+    ...buildProviderProfileView(profile, category, visibleStarts, reviewRows.map(toReviewView)),
+    viewerIsOwner: callerWalletAddress !== undefined && callerWalletAddress === profile.walletAddress,
+  };
+  const members = await listStaffForProvider(db, profile.id, true);
+  if (members.length > 0) {
+    const staff: PublicStaffWithSlots[] = [];
+    for (const member of members) {
+      const own = profile.bookingsPaused
+        ? []
+        : await listOfferedSlots(db, profile.id, {
+            now,
+            withinSeconds: Math.max(0, publicWindowEnd - now),
+            sessionLengthMinutes: profile.sessionLengthMinutes,
+            bufferMinutes: profile.bufferMinutes,
+            minimumNoticeMinutes: profile.minimumNoticeMinutes ?? 0,
+            staffId: member.id,
+          });
+      staff.push({
+        id: member.id,
+        displayName: member.displayName,
+        bio: member.bio,
+        slots: own.filter((startsAt) =>
+          isWithinBookingWindow(startsAt, now, profile.maxBookingDaysAhead, profile.timezone),
+        ),
+      });
+    }
+    view.staff = staff;
+  }
+  return view;
 }
 
 /** `GET /me/provider`: the caller's own profile, including while
@@ -605,7 +668,7 @@ export async function getPublicProviderProfile(
 export async function getOwnProviderProfile(
   db: Db,
   walletAddress: string,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<ProviderProfileView> {
   const profile = await getProviderProfileByWallet(db, walletAddress);
   if (!profile) {
@@ -658,7 +721,7 @@ export async function updateProviderIntake(
   db: Db,
   walletAddress: string,
   input: UpdateProviderIntakeInput,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<ProviderProfileView> {
   const profile = await getProviderProfileByWallet(db, walletAddress);
   if (!profile) {
@@ -729,7 +792,7 @@ export async function setProviderBookingsPaused(
   db: Db,
   walletAddress: string,
   paused: boolean,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<ProviderProfileView> {
   const profile = await getProviderProfileByWallet(db, walletAddress);
   if (!profile) {
@@ -752,7 +815,7 @@ export async function setProviderBreaks(
   db: Db,
   walletAddress: string,
   rawBreaks: unknown,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<ProviderProfileView> {
   const profile = await getProviderProfileByWallet(db, walletAddress);
   if (!profile) {
@@ -765,8 +828,9 @@ export async function setProviderBreaks(
     workingRangesForSlots(futureStarts, profile.sessionLengthMinutes, profile.timezone),
   );
 
-  await replaceProviderBreaks(db, profile.id, breaks);
-  await replaceFutureSlots(db, profile.id, filterSlotsOutsideBreaks(futureStarts, profile.timezone, breaks), now);
+  const slotClock = clockFromSeconds(now);
+  await replaceProviderBreaks(db, profile.id, breaks, slotClock);
+  await replaceFutureSlots(db, profile.id, filterSlotsOutsideBreaks(futureStarts, profile.timezone, breaks), now, null, slotClock);
   return getOwnProviderProfile(db, walletAddress, now);
 }
 
@@ -780,7 +844,7 @@ export async function updateProviderTimezone(
   db: Db,
   walletAddress: string,
   timezone: string,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<ProviderProfileView> {
   const profile = await getProviderProfileByWallet(db, walletAddress);
   if (!profile) {
@@ -809,7 +873,7 @@ export async function updateProviderAvailability(
   db: Db,
   walletAddress: string,
   input: UpdateProviderAvailabilityInput,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<ProviderProfileView> {
   const profile = await getProviderProfileByWallet(db, walletAddress);
   if (!profile) {
@@ -821,7 +885,7 @@ export async function updateProviderAvailability(
   const isTargetDay = (startsAt: number) =>
     weekday === undefined || zonedClock(startsAt, profile.timezone).weekday === weekday;
   const requested = weekday === undefined ? slots : slots.filter((slot) => Number.isInteger(slot) && isTargetDay(slot));
-  const details = validateAvailabilitySlots(requested, profile.sessionLengthMinutes, now);
+  const details = validateAvailabilitySlots(requested, profile.sessionLengthMinutes, now, profile.timezone);
   if (Object.keys(details).length > 0) {
     throw new InvalidAvailabilitySlotsError(details);
   }
@@ -913,7 +977,7 @@ export async function updateProviderProfile(
   db: Db,
   walletAddress: string,
   input: ProviderProfileTextInput,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<ProviderProfileView> {
   const profile = await getProviderProfileByWallet(db, walletAddress);
   if (!profile) {
@@ -970,7 +1034,8 @@ export async function suspendProviderProfile(
   db: Db,
   id: string,
   reason: string,
-  now: number = Date.now(),
+  adminWallet: string,
+  now: number = systemClock.nowMs(),
 ): Promise<ProviderProfileView> {
   const profile = await loadProfileOrThrow(db, id);
   const cleanReason = typeof reason === "string" ? reason.trim() : "";
@@ -979,16 +1044,32 @@ export async function suspendProviderProfile(
       reason: `Give a reason between 1 and ${MAX_SUSPENSION_REASON} characters.`,
     });
   }
-  await setProviderProfileSuspension(db, profile.id, { suspendedAt: now, reason: cleanReason });
+  auditedTransaction(db, (tx) => {
+    setProviderProfileSuspensionSync(tx, profile.id, { suspendedAt: now, reason: cleanReason });
+    appendAuditEntrySync(tx, {
+      actorWallet: adminWallet,
+      role: "admin",
+      action: "admin.suspend-provider",
+      target: { type: "provider", id: profile.id },
+    });
+  });
   return getOwnProviderProfile(db, profile.walletAddress);
 }
 
 /** `POST /admin/providers/:id/unsuspend`: clears the suspension (and its
  * reason), putting the shop back into discovery unchanged. Idempotent --
  * unsuspending a shop that is not suspended is a no-op. */
-export async function unsuspendProviderProfile(db: Db, id: string): Promise<ProviderProfileView> {
+export async function unsuspendProviderProfile(db: Db, id: string, adminWallet: string): Promise<ProviderProfileView> {
   const profile = await loadProfileOrThrow(db, id);
-  await setProviderProfileSuspension(db, profile.id, null);
+  auditedTransaction(db, (tx) => {
+    setProviderProfileSuspensionSync(tx, profile.id, null);
+    appendAuditEntrySync(tx, {
+      actorWallet: adminWallet,
+      role: "admin",
+      action: "admin.unsuspend-provider",
+      target: { type: "provider", id: profile.id },
+    });
+  });
   return getOwnProviderProfile(db, profile.walletAddress);
 }
 
@@ -1001,6 +1082,8 @@ export async function unsuspendProviderProfile(db: Db, id: string): Promise<Prov
 const CARD_EARLIEST_SLOTS_LIMIT = 3;
 
 export interface ProviderCardView {
+  /** Issue #359: the shop's active staff members, when it has any. */
+  staff?: Array<{ id: string; displayName: string }>;
   id: string;
   displayName: string;
   title: string;
@@ -1025,6 +1108,9 @@ export interface ProviderCardView {
   earliestSlots: number[];
   timeZone: string;
   publicHours: PublicDayHours[];
+  /** Issue #358: average and count, present only once the shop has at least
+   * {@link MIN_REVIEWS_FOR_CARD} visible reviews. */
+  rating: ReviewSummary | null;
 }
 
 /** One approved profile's card shape (the I/O matrix's "List all" row) --
@@ -1037,6 +1123,7 @@ export function buildProviderCardView(
   category: CategoryRow,
   earliestSlots: number[],
   weeklyPatternSlots: number[] = [],
+  rating: ReviewSummary | null = null,
 ): ProviderCardView {
   return {
     id: profile.id,
@@ -1061,7 +1148,13 @@ export function buildProviderCardView(
       profile.sessionLengthMinutes,
       profile.timeZone,
     ),
+    rating,
   };
+}
+
+function cardRating(totals: { count: number; ratingSum: number } | undefined): ReviewSummary | null {
+  if (!totals || totals.count < MIN_REVIEWS_FOR_CARD) return null;
+  return { count: totals.count, average: Math.round((totals.ratingSum / totals.count) * 10) / 10 };
 }
 
 /** Story 3.3's own availability windows (the I/O matrix's "Availability"
@@ -1110,7 +1203,7 @@ export async function listDiscoverProviders(
   db: Db,
   categorySlug?: string,
   filters: DiscoverFilters = {},
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<ProviderCardView[]> {
   let categoryId: string | undefined;
   if (categorySlug !== undefined) {
@@ -1161,11 +1254,20 @@ export async function listDiscoverProviders(
   }
 
   const categoryById = new Map(allCategories.map((row) => [row.id, row]));
-  const weeklyPatternSlotsByProvider = await listWeeklyPatternSlotsByProvider(
+  const rawWeeklyPatternSlotsByProvider = await listWeeklyPatternSlotsByProvider(
     db,
     profiles.map((profile) => profile.id),
     now,
   );
+  const weeklyPatternSlotsByProvider = new Map<string, number[]>();
+  for (const profile of profiles) {
+    const raw = rawWeeklyPatternSlotsByProvider.get(profile.id) ?? [];
+    const weekEnd = addLocalCalendarDaysInstant(now, WEEKLY_PATTERN_WINDOW_DAYS, profile.timezone);
+    weeklyPatternSlotsByProvider.set(
+      profile.id,
+      raw.filter((startsAt) => startsAt <= weekEnd),
+    );
+  }
   const earliestSlotsByProvider = await listEarliestOfferedSlotsByProvider(
     db,
     profiles.map((profile) => ({
@@ -1186,7 +1288,7 @@ export async function listDiscoverProviders(
       earliestSlotsByProvider.set(
         profile.id,
         slots.filter((startsAt) =>
-          isWithinBookingWindow(startsAt, now, profile.maxBookingDaysAhead),
+          isWithinBookingWindow(startsAt, now, profile.maxBookingDaysAhead, profile.timezone),
         ),
       );
     }
@@ -1213,6 +1315,7 @@ export async function listDiscoverProviders(
     );
   }
 
+  const reviewTotals = await getReviewTotalsByProvider(db, profiles.map((profile) => profile.id));
   const cards = profiles.map((profile) => {
     const category = categoryById.get(profile.categoryId);
     if (!category) {
@@ -1225,31 +1328,45 @@ export async function listDiscoverProviders(
       category,
       earliestSlotsByProvider.get(profile.id) ?? [],
       weeklyPatternSlotsByProvider.get(profile.id) ?? [],
+      cardRating(reviewTotals.get(profile.id)),
     );
   });
 
-  if (filters.sort === "default") {
-    cards.sort((a, b) => a.displayName.localeCompare(b.displayName));
-  } else {
-    // Default and "soonest" / "next-slot": sort by soonest future open slot ascending,
-    // slotless providers last, ties broken by displayName.
-    cards.sort((a, b) => {
-      const aSlot = a.earliestSlots[0];
-      const bSlot = b.earliestSlots[0];
-      if (aSlot === undefined && bSlot === undefined) {
+  const staffByProvider = await listActiveStaffByProviders(db, cards.map((card) => card.id));
+  for (const card of cards) {
+    const members = staffByProvider.get(card.id);
+    if (members && members.length > 0) {
+      card.staff = members.map((member) => ({ id: member.id, displayName: member.displayName }));
+    }
+  }
+
+  // A text search keeps the database's relevance order (exact name first,
+  // then prefix names/titles, then FTS bm25 order) rather than resorting by
+  // soonest slot. Non-search discovery keeps soonest-open-slot ordering.
+  if (!filters.query) {
+    if (filters.sort === "default") {
+      cards.sort((a, b) => a.displayName.localeCompare(b.displayName));
+    } else {
+      // Default and "soonest" / "next-slot": sort by soonest future open slot ascending,
+      // slotless providers last, ties broken by displayName.
+      cards.sort((a, b) => {
+        const aSlot = a.earliestSlots[0];
+        const bSlot = b.earliestSlots[0];
+        if (aSlot === undefined && bSlot === undefined) {
+          return a.displayName.localeCompare(b.displayName);
+        }
+        if (aSlot === undefined) {
+          return 1;
+        }
+        if (bSlot === undefined) {
+          return -1;
+        }
+        if (aSlot !== bSlot) {
+          return aSlot - bSlot;
+        }
         return a.displayName.localeCompare(b.displayName);
-      }
-      if (aSlot === undefined) {
-        return 1;
-      }
-      if (bSlot === undefined) {
-        return -1;
-      }
-      if (aSlot !== bSlot) {
-        return aSlot - bSlot;
-      }
-      return a.displayName.localeCompare(b.displayName);
-    });
+      });
+    }
   }
 
   return cards;
@@ -1274,7 +1391,7 @@ export async function suggestProvidersForEmptySearch(
   db: Db,
   filters: DiscoverFilters = {},
   categorySlug?: string,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<EmptySearchSuggestions | undefined> {
   const categories = await listCategoriesWithProviderCounts(db);
   const populated = categories.filter((category) => category.providerCount > 0);
@@ -1282,10 +1399,10 @@ export async function suggestProvidersForEmptySearch(
     return undefined;
   }
 
-  const query = filters.query?.trim().toLowerCase();
+  const query = filters.query ? normalizeSearchText(filters.query) : undefined;
   const selected = categorySlug ? categories.find((category) => category.slug === categorySlug) : undefined;
   const named = query
-    ? populated.find((category) => category.name.toLowerCase().includes(query))
+    ? populated.find((category) => matchesSearchPrefix(category.name, query))
     : undefined;
   // "Nearest" is the category the search or the selected tab names when it
   // has shops, otherwise the category with the most approved shops.
@@ -1372,7 +1489,6 @@ export async function suggestDiscoverQueries(db: Db, rawQuery: string): Promise<
   if (query.length < MIN_SUGGESTION_QUERY_LENGTH) {
     return [];
   }
-  const needle = query.toLowerCase();
 
   const [visibleCategories, categoryCounts, approvedProfiles] = await Promise.all([
     listVisibleCategories(db),
@@ -1381,7 +1497,7 @@ export async function suggestDiscoverQueries(db: Db, rawQuery: string): Promise<
   ]);
 
   const categorySuggestions: DiscoverSuggestion[] = visibleCategories
-    .filter((category) => category.name.toLowerCase().includes(needle))
+    .filter((category) => matchesSearchPrefix(category.name, query))
     .map((category) => ({
       kind: "category",
       label: category.name,
@@ -1394,10 +1510,10 @@ export async function suggestDiscoverQueries(db: Db, rawQuery: string): Promise<
   const titles = new Set<string>();
   const names = new Set<string>();
   for (const profile of approvedProfiles) {
-    if (profile.title.toLowerCase().includes(needle)) {
+    if (matchesSearchPrefix(profile.title, query)) {
       titles.add(profile.title);
     }
-    if (profile.displayName.toLowerCase().includes(needle)) {
+    if (matchesSearchPrefix(profile.displayName, query)) {
       names.add(profile.displayName);
     }
   }

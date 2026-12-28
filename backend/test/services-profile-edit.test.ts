@@ -4,10 +4,11 @@
  * here -- update the description and assert the price is unchanged.
  */
 import "./testConfigEnv.js";
+import { sessionJwt } from "./helpers.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { getProviderProfileByWallet } from "../src/db/providerProfiles.js";
 import { getPublicProviderProfile, getOwnProviderProfile } from "../src/services/profile.js";
@@ -28,7 +29,7 @@ const EDIT = {
 };
 
 async function headers(wallet: string): Promise<Record<string, string>> {
-  return { authorization: `Bearer ${await issuePactlyJwt(wallet)}`, "content-type": "application/json" };
+  return { authorization: `Bearer ${await sessionJwt(wallet)}`, "content-type": "application/json" };
 }
 
 test("an approved provider edits description/title/languages/session length; the price is unchanged", async () => {
@@ -93,7 +94,7 @@ test("pending and rejected shops cannot use the edit route; another wallet is a 
     await assert.rejects(updateProviderProfile(result.db, pending, EDIT), ProviderNotApprovedError);
     await assert.rejects(updateProviderProfile(result.db, "GNOEDITPROFILE", EDIT), NotAProviderError);
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const pendingResponse = await app.request("/me/provider/profile", {
       method: "PUT",
       headers: await headers(pending),
@@ -123,7 +124,7 @@ test("PUT /me/provider/profile returns the updated view with the original price"
       priceAmount: "9000000",
       depositRateBps: 2500,
     });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const response = await app.request("/me/provider/profile", {
       method: "PUT",
       headers: await headers(wallet),

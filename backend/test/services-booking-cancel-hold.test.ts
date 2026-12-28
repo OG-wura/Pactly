@@ -3,11 +3,12 @@
  * available again. Locked, expired and other clients' holds are refused.
  */
 import "./testConfigEnv.js";
+import { sessionJwt } from "./helpers.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import {
   BookingEscrowStateError,
@@ -119,9 +120,9 @@ test("DELETE /bookings/:id/hold maps ok, not found and expired", async () => {
   const owner = Keypair.random().publicKey();
   const { result, hold } = await seedHold(owner, now);
   try {
-    const app = createApp(result.db);
-    const ownerHeaders = { authorization: `Bearer ${await issuePactlyJwt(owner)}` };
-    const otherHeaders = { authorization: `Bearer ${await issuePactlyJwt(Keypair.random().publicKey())}` };
+    const app = createTestApp(result.db);
+    const ownerHeaders = { authorization: `Bearer ${await sessionJwt(owner)}` };
+    const otherHeaders = { authorization: `Bearer ${await sessionJwt(Keypair.random().publicKey())}` };
 
     const foreign = await app.request(`/bookings/${hold.bookingId}/hold`, { method: "DELETE", headers: otherHeaders });
     assert.equal(foreign.status, 404);
@@ -140,8 +141,8 @@ test("DELETE /bookings/:id/hold answers 409 HOLD_EXPIRED for an expired hold and
   const owner = Keypair.random().publicKey();
   const { result, hold } = await seedHold(owner, now);
   try {
-    const app = createApp(result.db);
-    const headers = { authorization: `Bearer ${await issuePactlyJwt(owner)}` };
+    const app = createTestApp(result.db);
+    const headers = { authorization: `Bearer ${await sessionJwt(owner)}` };
 
     const { bookings } = await import("../src/db/schema.js");
     const { eq } = await import("drizzle-orm");

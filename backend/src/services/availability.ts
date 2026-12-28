@@ -6,9 +6,11 @@
  * - Appointment buffer gaps between bookings
  * - Rescheduling locked bookings and provider date closure window
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 
+import { systemClock } from "../clock.js";
 import type { Db } from "../db/client.js";
+import { listStaffForProvider } from "../db/shopStaff.js";
 import { availabilitySlots, bookings } from "../db/schema.js";
 import {
   closeSlotsInRange,
@@ -40,7 +42,15 @@ import {
   type BookingView,
 } from "./booking.js";
 import { NotAProviderError } from "./profile.js";
-import { zonedClock } from "./timezone.js";
+import { isWithinBookingWindow } from "./bookingWindow.js";
+import { matchWaitlistForFreedSlotSync } from "./waitlist.js";
+import {
+  addLocalDays,
+  localDateToEpochSeconds,
+  localDateWeekday,
+  zonedClock,
+  zonedDateTime,
+} from "./timezone.js";
 
 export { NotAProviderError };
 
@@ -154,6 +164,96 @@ export class WeeklyRangeOverlapError extends Error {
     super(message || formatOverlapErrors(overlaps));
     this.name = "WeeklyRangeOverlapError";
   }
+}
+
+export interface GenerateWeeklySlotsInput {
+  /** Shop's IANA timezone (e.g. `"Europe/Berlin"`, `"Australia/Lord_Howe"`). */
+  timeZone: string;
+  /** Reference instant (UTC epoch seconds); only slots strictly after `nowSeconds` are returned. */
+  nowSeconds: number;
+  /** Number of shop-local calendar days ahead to generate (inclusive of `startDate + days`). */
+  days: number;
+  /** Weekly working hours in the shop's own wall clock. */
+  weeklyRanges: WeeklyTimeRange[];
+  /** Session length in minutes; also the step between consecutive slot starts. */
+  sessionLengthMinutes: number;
+  /** Optional recurring weekly breaks in the shop's own wall clock. */
+  breaks?: ProviderBreak[];
+  /** Optional booking horizon in shop-local calendar days. */
+  maxBookingDaysAhead?: number | null;
+}
+
+/**
+ * Generates concrete UTC epoch-second slot starts from a shop's weekly
+ * wall-clock ranges in the shop's own calendar (`timeZone`), stepping by
+ * local calendar day via {@link addLocalDays} and converting every slot with
+ * {@link localDateToEpochSeconds} rather than UTC weekday arithmetic or
+ * 86,400-second steps (issue #333).
+ *
+ * - **DST spring-forward (gap):** a wall-clock time that does not exist moves
+ *   forward by the transition delta (per {@link localDateToEpochSeconds}); if
+ *   moving it forward collides or overlaps with an earlier kept slot, it is
+ *   deduplicated so generated slots never overlap within `sessionLengthMinutes`.
+ * - **DST fall-back (overlap):** a repeated wall-clock time resolves once to
+ *   its earlier occurrence, generating one slot rather than two.
+ * - Filters breaks and the booking horizon in the same shop-local timezone.
+ */
+export function generateWeeklySlots(input: GenerateWeeklySlotsInput): number[] {
+  const {
+    timeZone,
+    nowSeconds,
+    days,
+    weeklyRanges,
+    sessionLengthMinutes,
+    breaks = [],
+    maxBookingDaysAhead,
+  } = input;
+
+  if (weeklyRanges.length === 0 || sessionLengthMinutes <= 0 || days < 0) {
+    return [];
+  }
+
+  const startLocal = zonedDateTime(nowSeconds, timeZone);
+  const byWeekday = new Map<number, WeeklyTimeRange[]>();
+  for (const range of weeklyRanges) {
+    const list = byWeekday.get(range.weekday) ?? [];
+    list.push(range);
+    byWeekday.set(range.weekday, list);
+  }
+
+  const rawSlots = new Set<number>();
+  for (let offset = 0; offset <= days; offset += 1) {
+    const date = addLocalDays(startLocal, offset);
+    const weekday = localDateWeekday(date);
+    const ranges = byWeekday.get(weekday);
+    if (!ranges) continue;
+    for (const range of ranges) {
+      for (
+        let minute = range.startMinutes;
+        minute + sessionLengthMinutes <= range.endMinutes;
+        minute += sessionLengthMinutes
+      ) {
+        const instant = localDateToEpochSeconds(timeZone, date.year, date.month, date.day, minute);
+        if (instant > nowSeconds && isWithinBookingWindow(instant, nowSeconds, maxBookingDaysAhead, timeZone)) {
+          rawSlots.add(instant);
+        }
+      }
+    }
+  }
+
+  const sorted = [...rawSlots].sort((a, b) => a - b);
+  // Guard against a gap-shifted slot overlapping a neighbouring slot within
+  // one session duration, then exclude any slot falling inside a weekly break.
+  const sessionSeconds = sessionLengthMinutes * 60;
+  const nonOverlapping: number[] = [];
+  for (const startsAt of sorted) {
+    const prev = nonOverlapping.at(-1);
+    if (prev !== undefined && startsAt - prev < sessionSeconds) {
+      continue;
+    }
+    nonOverlapping.push(startsAt);
+  }
+  return filterSlotsOutsideBreaks(nonOverlapping, timeZone, breaks);
 }
 
 
@@ -380,7 +480,7 @@ export async function closeDate(
   db: Db,
   walletAddress: string,
   date: unknown,
-  now: number = Date.now(),
+  now: number = systemClock.nowMs(),
 ): Promise<string[]> {
   if (!isValidClosedDate(date)) {
     throw new InvalidClosedDateError(date);
@@ -404,13 +504,35 @@ export async function closeDate(
 /** Alias named for the shop-facing wording. */
 export const closeAvailabilityDate = closeDate;
 
-/** Removes a closure. Removing a date that was never closed is a no-op. */
-export async function reopenDate(db: Db, walletAddress: string, date: unknown): Promise<string[]> {
+/** Removes a closure. Removing a date that was never closed is a no-op.
+ * Issue #265: reopening frees that date's slots, so each open slot is
+ * offered to the waitlist (in start order) before general sale. */
+export async function reopenDate(
+  db: Db,
+  walletAddress: string,
+  date: unknown,
+  now: number = systemClock.nowSeconds(),
+): Promise<string[]> {
   if (!isValidClosedDate(date)) {
     throw new InvalidClosedDateError(date);
   }
   const providerProfileId = await ownProviderId(db, walletAddress);
+  const wasClosed = await isDateClosed(db, providerProfileId, date);
   await deleteClosedDate(db, providerProfileId, date);
+  if (wasClosed) {
+    const dayStart = Math.floor(Date.parse(`${date}T00:00:00Z`) / 1000);
+    const openStarts = await listOpenSlotsInRange(db, providerProfileId, dayStart, dayStart + 24 * 60 * 60, now);
+    for (const startsAt of openStarts) {
+      const slot = await getSlotByProviderAndStart(db, providerProfileId, startsAt);
+      if (slot) {
+        matchWaitlistForFreedSlotSync(
+          db,
+          { providerProfileId, slotId: slot.id, slotStartsAt: slot.startsAt },
+          now,
+        );
+      }
+    }
+  }
   return listClosedDates(db, providerProfileId);
 }
 
@@ -477,12 +599,21 @@ export function filterSlotsOutsideAppointmentBuffer(
 
 /** UTC epoch seconds for every slot this shop currently has in `locked`
  * escrow -- the only bookings the buffer cares about (holds do not count). */
-export async function listLockedBookingStarts(db: Db, providerProfileId: string): Promise<number[]> {
+export async function listLockedBookingStarts(
+  db: Db,
+  providerProfileId: string,
+  /** Issue #359: `undefined` is every booking of the shop; `null` the shop's
+   * own calendar; a string one staff member's (buffers are per person). */
+  staffId?: string | null,
+): Promise<number[]> {
+  const conditions = [eq(bookings.providerProfileId, providerProfileId), eq(bookings.escrowState, "locked")];
+  if (staffId === null) conditions.push(isNull(bookings.staffId));
+  else if (staffId !== undefined) conditions.push(eq(bookings.staffId, staffId));
   const rows = await db
     .select({ startsAt: availabilitySlots.startsAt })
     .from(bookings)
     .innerJoin(availabilitySlots, eq(bookings.slotId, availabilitySlots.id))
-    .where(and(eq(bookings.providerProfileId, providerProfileId), eq(bookings.escrowState, "locked")));
+    .where(and(...conditions));
   return rows.map((row) => row.startsAt);
 }
 
@@ -491,23 +622,47 @@ export interface OfferedSlotsOptions extends ListFutureSlotsOptions {
   bufferMinutes: number;
 }
 
+/** Issue #359: the start times a shop (or one member, with `staffId`) offers:
+ * each calendar is filtered by its own buffer and notice (a member's own when
+ * set, else the shop's), then the calendars are merged into distinct starts.
+ * A shop with no staff has only the default calendar, so this is exactly the
+ * previous behaviour. */
+
 /** Open future slots for one shop, minus any start that lands inside the
  * buffer after a locked booking on that same shop. */
 export async function listOfferedSlots(db: Db, providerProfileId: string, options: OfferedSlotsOptions): Promise<number[]> {
+  const now = options.now ?? systemClock.nowSeconds();
   const open = await listOpenFutureSlots(db, providerProfileId, {
-    now: options.now,
+    now,
     withinSeconds: options.withinSeconds,
+    staffId: options.staffId,
+    perCalendar: true,
   });
-  if (options.bufferMinutes <= 0) {
-    return open.map((slot) => slot.startsAt);
+  if (open.length === 0) return [];
+  const members = new Map((await listStaffForProvider(db, providerProfileId)).map((member) => [member.id, member]));
+  const byCalendar = new Map<string | null, number[]>();
+  for (const slot of open) {
+    const list = byCalendar.get(slot.staffId) ?? [];
+    list.push(slot.startsAt);
+    byCalendar.set(slot.staffId, list);
   }
-  const lockedStarts = await listLockedBookingStarts(db, providerProfileId);
-  return filterSlotsOutsideAppointmentBuffer(
-    open.map((slot) => slot.startsAt),
-    lockedStarts,
-    options.sessionLengthMinutes,
-    options.bufferMinutes,
-  );
+  const offered = new Set<number>();
+  for (const [calendar, starts] of byCalendar) {
+    const member = calendar ? members.get(calendar) : undefined;
+    const buffer = member?.bufferMinutes ?? options.bufferMinutes;
+    const notice = member?.minimumNoticeMinutes ?? options.minimumNoticeMinutes ?? 0;
+    let kept = notice > 0 ? starts.filter((startsAt) => startsAt >= now + notice * 60) : starts;
+    if (buffer > 0 && kept.length > 0) {
+      kept = filterSlotsOutsideAppointmentBuffer(
+        kept,
+        await listLockedBookingStarts(db, providerProfileId, calendar),
+        options.sessionLengthMinutes,
+        buffer,
+      );
+    }
+    for (const startsAt of kept) offered.add(startsAt);
+  }
+  return [...offered].sort((x, y) => x - y);
 }
 
 /** Same-day open slots for `SLOT_TAKEN`, with the appointment buffer applied. */
@@ -518,7 +673,7 @@ export async function listOfferedSlotsInRange(
   rangeEnd: number,
   sessionLengthMinutes: number,
   bufferMinutes: number,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<number[]> {
   const open = await listOpenSlotsInRange(db, providerProfileId, rangeStart, rangeEnd, now);
   if (bufferMinutes <= 0) {
@@ -617,7 +772,7 @@ export interface CloseProviderDateInput {
   /** Optional last day closed, inclusive, `YYYY-MM-DD`. Omitted means only
    * `date`. At most {@link MAX_CLOSE_RANGE_DAYS} days in all. */
   endDate?: string;
-  /** `new Date().getTimezoneOffset()` from the caller's browser -- the same
+  /** `Date.prototype.getTimezoneOffset()` from the caller's browser -- the same
    * signed-minutes convention `POST /bookings/hold` already uses. Omitted
    * means UTC. */
   tzOffsetMinutes?: number;
@@ -695,7 +850,7 @@ export async function rescheduleLockedBooking(
   bookingId: string,
   walletAddress: string,
   newSlotStartsAt: number,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<BookingView> {
   const booking = await getBookingForClient(db, bookingId, walletAddress);
   if (booking.escrowState !== "locked") {
@@ -711,7 +866,8 @@ export async function rescheduleLockedBooking(
     throw new SlotUnavailableError("Pick a valid slot start time.");
   }
 
-  const newSlot = await getSlotByProviderAndStart(db, booking.providerProfileId, newSlotStartsAt);
+  // Issue #359: a booking moves within the same member's calendar.
+  const newSlot = await getSlotByProviderAndStart(db, booking.providerProfileId, newSlotStartsAt, booking.staffId ?? null);
   if (!newSlot || newSlot.withdrawnAt !== null || newSlot.startsAt <= now) {
     throw new SlotUnavailableError("That time is no longer open.");
   }
@@ -745,7 +901,7 @@ export async function closeProviderDate(
   db: Db,
   walletAddress: string,
   input: CloseProviderDateInput,
-  now: number = Math.floor(Date.now() / 1000),
+  now: number = systemClock.nowSeconds(),
 ): Promise<CloseProviderDateView> {
   const profile = await getProviderProfileByWallet(db, walletAddress);
   if (!profile) {

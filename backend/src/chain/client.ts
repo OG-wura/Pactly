@@ -1,8 +1,9 @@
 /**
  * The single escrow contract client (AD-8): every contract call in this
- * codebase -- `createBooking`, `release`, `cancelByProfessional`,
- * `cancelByClient`, `claimNoShow` -- goes through `invoke` below, and no
- * other module opens an RPC connection or builds a Soroban transaction.
+ * codebase -- `createBooking`, `createBookings`, `release`,
+ * `cancelByProfessional`, `cancelByClient`, `claimNoShow`, `reschedule` -- goes through `invoke`
+ * below, and no other module opens an RPC connection or builds a Soroban
+ * transaction.
  *
  * Network access sits entirely behind `ChainCallDeps`: every stage
  * (`getAccount`, `simulate`, `send`, `waitForTransaction`) is an injected
@@ -14,7 +15,7 @@
  *
  * A contract's own rejection is caught at simulation time and translated
  * there (`errors.ts`): Soroban actually executes the invocation during
- * `simulateTransaction`, so every one of the nine conditions in
+ * `simulateTransaction`, so every condition in
  * `error.rs` is already visible before anything is signed or sent. Signing
  * and sending only ever run against a simulation that already succeeded,
  * so a `ChainRequestError` thrown after that point (submission failed,
@@ -36,6 +37,7 @@ import {
 
 import { config } from "../config.js";
 import { ChainConfigError, ChainRequestError, translateHostErrorMessage } from "./errors.js";
+import { createRpcServer } from "./rpcServer.js";
 
 export interface ChainCallDeps {
   contractId: string;
@@ -81,7 +83,7 @@ function defaultDeps(overrides: Partial<ChainCallDeps>): ChainCallDeps {
   // (every unit test) never causes this to be built, let alone contacted.
   let server: rpc.Server | undefined;
   const getServer = (): rpc.Server => {
-    server ??= new rpc.Server(rpcUrl);
+    server ??= createRpcServer(rpcUrl);
     return server;
   };
   return {
@@ -200,9 +202,12 @@ export interface CreateBookingArgs {
   bookingId: string;
   /** The professional's Stellar account (G...). */
   professional: string;
-  /** The client's Stellar account (G...); must also be the transaction's
-   * signer, since `create_booking` requires the client's own auth. */
+  /** The client's Stellar account (G...); `create_booking` requires this
+   * account's authorization even when a different account pays. */
   client: string;
+  /** The account the deposit is pulled from. May equal `client`; when it
+   * differs, `create_booking` also requires this account's authorization. */
+  payer: string;
   /** The deposit's token contract. */
   token: string;
   /** Integer string, smallest unit (AD-7). */
@@ -211,9 +216,10 @@ export interface CreateBookingArgs {
   cancelDeadline: number;
 }
 
-/** Locks a booking's deposit. Requires `signer` to be the client named in
- * `args.client` -- the contract's own `require_auth` check, not merely a
- * convention here. */
+/** Locks a booking's deposit. The contract requires the client's
+ * authorization, and the payer's as well when `args.payer` differs from
+ * `args.client`. This helper still signs with a single `signer`; assembling
+ * a second authorization is the caller's concern. */
 export function createBooking(
   args: CreateBookingArgs,
   signer: Keypair,
@@ -223,11 +229,74 @@ export function createBooking(
     scBookingId(args.bookingId),
     new Address(args.professional).toScVal(),
     new Address(args.client).toScVal(),
+    new Address(args.payer).toScVal(),
     new Address(args.token).toScVal(),
     nativeToScVal(parseAmount(args.amount), { type: "i128" }),
     nativeToScVal(parseCancelDeadline(args.cancelDeadline), { type: "u64" }),
   ];
   return invoke("create_booking", scArgs, signer, overrides);
+}
+
+export interface CreateBookingsItem {
+  /** 32 lowercase hex characters (16 bytes) -- generated off chain per AD-13. */
+  bookingId: string;
+  /** The professional's Stellar account (G...). */
+  professional: string;
+  /** The deposit's token contract. */
+  token: string;
+  /** Integer string, smallest unit (AD-7). */
+  amount: string;
+  /** UTC epoch seconds, same validation rule as `createBooking`. */
+  cancelDeadline: number;
+}
+
+export interface CreateBookingsArgs {
+  /** The client's Stellar account (G...); must also be the transaction's
+   * signer, since `create_bookings` requires the client's own auth once for
+   * the whole list. */
+  client: string;
+  /** One or more items to lock. Empty or over-long lists are refused by the
+   * contract itself (`EmptyBookingList` / `BatchTooLarge`). */
+  items: CreateBookingsItem[];
+}
+
+/** One `BookingItem` contracttype struct: a map of symbol keys to values. */
+function scBookingItem(item: CreateBookingsItem) {
+  return nativeToScVal(
+    {
+      booking_id: bookingIdToBytes(item.bookingId),
+      professional: new Address(item.professional),
+      token: new Address(item.token),
+      amount: parseAmount(item.amount),
+      cancel_deadline: parseCancelDeadline(item.cancelDeadline),
+    },
+    {
+      type: {
+        booking_id: ["symbol", "bytes"],
+        professional: ["symbol", "address"],
+        token: ["symbol", "address"],
+        amount: ["symbol", "i128"],
+        cancel_deadline: ["symbol", "u64"],
+      },
+    },
+  );
+}
+
+/** Locks several bookings for one client in a single all-or-nothing call.
+ * Requires `signer` to be the client named in `args.client`. Every item is
+ * validated with the same rules `createBooking` applies before any network
+ * access; the contract refuses duplicate or already-used ids and an empty or
+ * over-long list. */
+export function createBookings(
+  args: CreateBookingsArgs,
+  signer: Keypair,
+  overrides: Partial<ChainCallDeps> = {},
+): Promise<ContractCallResult> {
+  const scArgs = [
+    new Address(args.client).toScVal(),
+    nativeToScVal(args.items.map(scBookingItem)),
+  ];
+  return invoke("create_bookings", scArgs, signer, overrides);
 }
 
 /** Pays a locked deposit to the professional. Requires `signer` to be the
@@ -269,6 +338,44 @@ export function claimNoShow(
   overrides: Partial<ChainCallDeps> = {},
 ): Promise<ContractCallResult> {
   return invoke("claim_no_show", [scBookingId(bookingId)], signer, overrides);
+}
+
+export interface RescheduleArgs {
+  /** 32 lowercase hex characters (16 bytes) -- generated off chain per AD-13. */
+  bookingId: string;
+  /** UTC epoch seconds. Same validate-before-use rule as `createBooking`. */
+  newCancelDeadline: number;
+  /** UTC epoch seconds. Same validate-before-use rule as `createBooking`. */
+  newAppointmentAt: number;
+}
+
+/** UTC epoch seconds -- a non-negative safe integer, same rule as
+ * {@link parseCancelDeadline}. Named for the appointment field so a
+ * rejected `reschedule` call reports which argument failed. */
+function parseAppointmentAt(appointmentAt: number): bigint {
+  if (!Number.isSafeInteger(appointmentAt) || appointmentAt < 0) {
+    throw new TypeError(
+      `appointmentAt must be a non-negative safe integer (UTC epoch seconds), got ${appointmentAt}`,
+    );
+  }
+  return BigInt(appointmentAt);
+}
+
+/** Moves a locked booking to a new deadline and appointment. The contract
+ * requires both parties' authorization; this builder validates the same
+ * argument shapes `createBooking` does and submits with `signer`. Wiring
+ * the HTTP reschedule route to this call is out of scope. */
+export function reschedule(
+  args: RescheduleArgs,
+  signer: Keypair,
+  overrides: Partial<ChainCallDeps> = {},
+): Promise<ContractCallResult> {
+  const scArgs = [
+    scBookingId(args.bookingId),
+    nativeToScVal(parseCancelDeadline(args.newCancelDeadline), { type: "u64" }),
+    nativeToScVal(parseAppointmentAt(args.newAppointmentAt), { type: "u64" }),
+  ];
+  return invoke("reschedule", scArgs, signer, overrides);
 }
 
 // Exported for tests that want to build a fake account without a real

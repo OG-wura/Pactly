@@ -21,10 +21,11 @@
  * checked against an injectable clock so an "expired" test never has to
  * sleep for real minutes.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Keypair, StrKey, WebAuth, type Transaction } from "@stellar/stellar-sdk";
 import { SignJWT, jwtVerify } from "jose";
 
+import { clockFromDateFn, systemClock, toUtcDate, type Clock } from "../clock.js";
 import { config } from "../config.js";
 import { redeemChallengeNonceIfUnused } from "../db/challengeNonces.js";
 import type { Db } from "../db/client.js";
@@ -39,10 +40,16 @@ import {
 /** SEP-10's own default validity window; `readChallengeTx`/
  * `verifyChallengeTxSigners` additionally allow a 5-minute grace period on
  * top of this (baked into the SDK, not configurable here). */
-const CHALLENGE_TIMEOUT_SECONDS = 300;
+export const CHALLENGE_TIMEOUT_SECONDS = 300;
+
+/** The grace period `readChallengeTx`/`verifyChallengeTxSigners` allow on
+ * top of {@link CHALLENGE_TIMEOUT_SECONDS} -- a challenge can still be
+ * accepted this long after its own `maxTime`, so issue #266's nonce purge
+ * keeps a redeemed nonce at least this long past expiry. */
+export const CHALLENGE_ACCEPTANCE_GRACE_SECONDS = 300;
 
 /** How long a Pactly JWT is valid for once issued. */
-const JWT_TTL_SECONDS = 3600;
+export const JWT_TTL_SECONDS = 5 * 60;
 
 /** Derived once per process from `PACTLY_AUTH_SIGNING_SECRET`, prefixed so
  * this never collides with the same secret's other use as the JWT's HMAC
@@ -140,7 +147,16 @@ function challengeNonce(tx: Transaction): string {
  * fixed at build time by {@link buildPactlyChallenge}), never supplied
  * separately by the caller -- there is nothing for a caller to lie about.
  */
-export async function verifyPactlyChallenge(db: Db, signedChallengeXdr: string): Promise<VerifiedChallenge> {
+export interface VerifyPactlyChallengeOptions {
+  clock?: Clock;
+}
+
+export async function verifyPactlyChallenge(
+  db: Db,
+  signedChallengeXdr: string,
+  options: VerifyPactlyChallengeOptions = {},
+): Promise<VerifiedChallenge> {
+  const clock = options.clock ?? systemClock;
   const server = serverKeypair();
   let clientAccountID: string;
   let tx: Transaction;
@@ -168,12 +184,22 @@ export async function verifyPactlyChallenge(db: Db, signedChallengeXdr: string):
     throw translateChallengeError(cause);
   }
 
+  if (options.clock && tx.timeBounds) {
+    const maxTime = Number(tx.timeBounds.maxTime);
+    if (Number.isFinite(maxTime) && maxTime > 0 && clock.nowSeconds() >= maxTime) {
+      throw new PactlyChallengeExpiredError(
+        `The challenge has expired (maxTime ${maxTime}, now ${clock.nowSeconds()}).`,
+      );
+    }
+  }
+
   const nonce = challengeNonce(tx);
   // The challenge's own expiry (its timebounds' maxTime), so a future
   // cleanup pass has a basis to prune this row -- not required for
   // correctness (a nonce is never valid to reuse, ever), only for hygiene.
-  const expiresAt = tx.timeBounds ? Number(tx.timeBounds.maxTime) * 1000 : Date.now();
-  const firstUse = await redeemChallengeNonceIfUnused(db, nonce, expiresAt);
+  const nowMs = clock.nowMs();
+  const expiresAt = tx.timeBounds ? Number(tx.timeBounds.maxTime) * 1000 : nowMs;
+  const firstUse = await redeemChallengeNonceIfUnused(db, nonce, expiresAt, nowMs);
   if (!firstUse) {
     throw new PactlyChallengeReplayedError();
   }
@@ -182,17 +208,25 @@ export async function verifyPactlyChallenge(db: Db, signedChallengeXdr: string):
 }
 
 export interface PactlyJwtOptions {
-  /** Injectable clock -- defaults to the real one. A test fixes this to
-   * assert the expiry behavior without a real wall-clock wait. */
+  /** Injectable clock -- defaults to the real one at the composition root. */
+  clock?: Clock;
+  /** Legacy `Date` callback -- prefer `clock`. */
   now?: () => Date;
+  sessionId?: string;
+}
+
+function resolveJwtClock(options: PactlyJwtOptions): Clock {
+  if (options.now) return clockFromDateFn(options.now);
+  if (options.clock) return options.clock;
+  return systemClock;
 }
 
 /** Issues a Pactly JWT for `walletAddress`, valid for {@link JWT_TTL_SECONDS}
- * from `options.now()`. */
+ * from `options.clock` (or `options.now()`). */
 export async function issuePactlyJwt(walletAddress: string, options: PactlyJwtOptions = {}): Promise<string> {
-  const now = (options.now ?? (() => new Date()))();
+  const now = toUtcDate(resolveJwtClock(options));
   const expiresAt = new Date(now.getTime() + JWT_TTL_SECONDS * 1000);
-  return new SignJWT({ sub: walletAddress })
+  return new SignJWT({ sub: walletAddress, sid: options.sessionId, jti: randomUUID() })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt(now)
     .setExpirationTime(expiresAt)
@@ -201,6 +235,7 @@ export async function issuePactlyJwt(walletAddress: string, options: PactlyJwtOp
 
 export interface VerifiedPactlyJwt {
   walletAddress: string;
+  sessionId: string;
 }
 
 /** Check if a JWT error is specifically an expiry error */
@@ -221,13 +256,13 @@ export async function verifyPactlyJwt(token: string, options: PactlyJwtOptions =
   if (!token) {
     throw new PactlyJwtError();
   }
-  const now = (options.now ?? (() => new Date()))();
+  const now = toUtcDate(resolveJwtClock(options));
   try {
     const { payload } = await jwtVerify(token, jwtSecret(), { algorithms: ["HS256"], currentDate: now });
-    if (typeof payload.sub !== "string" || payload.sub.length === 0) {
+    if (typeof payload.sub !== "string" || payload.sub.length === 0 || typeof payload.sid !== "string" || !payload.sid) {
       throw new PactlyJwtError();
     }
-    return { walletAddress: payload.sub };
+    return { walletAddress: payload.sub, sessionId: payload.sid };
   } catch (error) {
     const jwtError = error as Error;
     if (isJwtExpiredError(jwtError)) {

@@ -4,16 +4,26 @@
  * holds a key. Statuses are mapped to plain words here; SEP vocabulary
  * never leaves the route layer's JSON.
  */
+import { clockFromMsFn, systemClock, type Clock } from "../clock.js";
 import { config } from "../config.js";
 import {
   AmountOutOfRangeError,
+  AnchorKycError,
   AnchorQuoteUnavailableError,
+  AnchorUnavailableError,
   AnchorQuoteUnsupportedError,
   FirmQuoteUnsupportedError,
   QuoteMismatchError,
   QuoteStaleError,
+  Sep12NeedsInfoError,
 } from "../anchor/errors.js";
 import { type AnchorFetchLike } from "../anchor/http.js";
+
+/** Compares two anchor amounts as 2-decimal money: `"1250.0"` and
+ * `"1250.00"` are the same price, `"1250.01"` is not. The anchor is free to
+ * trim trailing zeros, so a plain string compare would refuse a perfectly
+ * unchanged price. (`toTwoDecimalPlaces` itself is defined with the other
+ * decimal helpers below.) */
 import {
   fetchSep6DepositLimits,
   fetchSep6Transaction,
@@ -23,13 +33,22 @@ import {
   type BankDetails,
   type Sep6Transaction,
 } from "../anchor/sep6-deposit.js";
-import { ensureSep12Approved } from "../anchor/sep12.js";
+import {
+  fetchSep24DepositInfo,
+  fetchSep24Transaction,
+  openSep24Deposit,
+} from "../anchor/sep24.js";
+import { discoverAnchorSepEndpoints } from "../anchor/stellar-toml.js";
+import {
+  ensureSep12Approved,
+  submitCustomerFields,
+  type Sep12Field,
+} from "../anchor/sep12.js";
 import {
   DEFAULT_QUOTE_MAX_AGE_SECONDS,
   fetchIndicativePrice,
   isQuoteStale,
   requestFirmQuote,
-  type FirmQuote,
   type IndicativePrice,
 } from "../anchor/sep38.js";
 import { accountHasUsdcTrustline } from "../anchor/trustline.js";
@@ -39,6 +58,7 @@ import {
   setAnchorDeposit,
   setAnchorQuote,
   setAnchorTrustlineTxHash,
+  type AnchorQuoteSnapshot,
   type BookingRow,
 } from "../db/bookings.js";
 import type { Db } from "../db/client.js";
@@ -55,6 +75,8 @@ import {
   requireFreshAnchorJwt,
   type GetOrRefreshAnchorJwtDeps,
 } from "./auth.js";
+import { MAX_HOLD_EXTENSION_SECONDS, refreshDepositFromAnchor } from "./anchorPoller.js";
+import { capHoldToQuote, firmQuoteExpiresAt, isQuoteShortfall, needsNewQuote } from "./depositQuote.js";
 import {
   BookingEscrowStateError,
   BookingHoldExpiredError,
@@ -96,7 +118,10 @@ const STATUS_WORDS: Record<LocalDepositUiStatus, string> = {
   needs_trustline: "Getting your wallet ready",
 };
 
-function mapSep6Status(status: string): LocalDepositUiStatus {
+/** Issue #254: one mapping from anchor statuses to the screen's states,
+ * shared by SEP-6 and SEP-24 deposits (the poller and the service both use
+ * it). Kept under its original name so existing imports keep working. */
+export function mapSep6Status(status: string): LocalDepositUiStatus {
   switch (status) {
     case "completed":
       return "received";
@@ -105,6 +130,7 @@ function mapSep6Status(status: string): LocalDepositUiStatus {
       return "paying";
     case "error":
     case "expired":
+    case "refunded":
     case "no_market":
     case "too_small":
     case "too_large":
@@ -133,22 +159,19 @@ function toTwoDecimalPlaces(decimal: string): string {
   return toConfiguredDecimalPlaces(decimal, 2);
 }
 
-/** Rounds a decimal string to `decimals` places, half up. A firm quote may
- * carry more places than the currency's display precision. */
-function roundToDecimals(decimal: string, decimals: number): string {
-  const trimmed = decimal.trim();
-  if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+/** Rounds a decimal string up to `decimals` places. A firm quote may carry
+ * more places than the currency's display precision, and the transfer must
+ * never fall short of it. */
+function roundUpToDecimals(decimal: string, decimals: number): string {
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(decimal.trim());
+  if (!match) {
     throw new AnchorQuoteUnavailableError(`Could not format the local-currency amount "${decimal}"`);
   }
-  const [whole = "0", fraction = ""] = trimmed.split(".");
-  if (fraction.length <= decimals) return toConfiguredDecimalPlaces(trimmed, decimals);
-  const kept = fraction.slice(0, decimals);
-  let minor = BigInt(whole) * (10n ** BigInt(decimals)) + BigInt(kept === "" ? "0" : kept);
-  if (fraction[decimals]! >= "5") minor += 1n;
-  const divisor = 10n ** BigInt(decimals);
-  const roundedWhole = minor / divisor;
-  const roundedFraction = decimals > 0 ? `.${(minor % divisor).toString().padStart(decimals, "0")}` : "";
-  return `${roundedWhole}${roundedFraction}`;
+  const fraction = match[2] ?? "";
+  let minor = BigInt(match[1] + fraction.slice(0, decimals).padEnd(decimals, "0"));
+  if (/[1-9]/.test(fraction.slice(decimals))) minor += 1n;
+  const digits = minor.toString().padStart(decimals + 1, "0");
+  return decimals > 0 ? `${digits.slice(0, -decimals)}.${digits.slice(-decimals)}` : digits;
 }
 
 function toConfiguredDecimalPlaces(decimal: string, decimals: number): string {
@@ -191,6 +214,8 @@ export interface LocalDepositDeps extends GetOrRefreshAnchorJwtDeps {
    * right amount; a stale one blocks the deposit rather than being silently
    * replaced with a server-side price the client never saw. */
   confirmedQuote?: ConfirmedQuote;
+  /** Issue #254: overrides `config.anchorDepositRail` for tests. */
+  rail?: "auto" | "sep6" | "sep24";
 }
 
 /** Validates the client's confirmed quote against this booking, returning
@@ -228,7 +253,7 @@ async function confirmedQuoteAmount(
   try {
     serverQuote = await fetchIndicativePrice(
       { amount: booking.depositAmount },
-      { fetchImpl: deps.fetchImpl, now: deps.now, forceRefresh: true },
+      { fetchImpl: deps.fetchImpl, clock: resolveLocalDepositClock(deps), forceRefresh: true },
     );
   } catch (error) {
     if (error instanceof AnchorQuoteUnavailableError || error instanceof AnchorQuoteUnsupportedError) {
@@ -247,9 +272,15 @@ async function confirmedQuoteAmount(
   return serverAmount;
 }
 
+function resolveLocalDepositClock(deps: LocalDepositDeps): Clock {
+  if (deps.now) return clockFromMsFn(deps.now);
+  if (deps.clock) return deps.clock;
+  return systemClock;
+}
+
 function authDeps(deps: LocalDepositDeps): GetOrRefreshAnchorJwtDeps {
   return {
-    now: deps.now,
+    clock: resolveLocalDepositClock(deps),
     tomlFetch: deps.tomlFetch ?? deps.fetchImpl,
     sep10Fetch: deps.sep10Fetch ?? deps.fetchImpl,
   };
@@ -268,9 +299,15 @@ function parseBankDetails(json: string | null): BankDetails {
   }
 }
 
+export type LocalDepositRail = "sep6" | "sep24";
+
 export interface LocalDepositView {
   status: LocalDepositUiStatus;
   statusLabel: string;
+  /** Issue #254: which pay-in rail this transfer runs on. */
+  rail: LocalDepositRail;
+  /** SEP-24 only: the anchor-hosted page the booking screen opens in a popup. */
+  interactiveUrl?: string;
   bankDetails: BankDetails;
   moreInfoUrl?: string;
   expiresAt?: number;
@@ -278,27 +315,42 @@ export interface LocalDepositView {
   sandbox: boolean;
   stale?: boolean;
   reason?: string;
-  /** Fiat amount the firm quote says to transfer. */
+  needsReauth?: boolean;
+  amountIn?: string;
+  amountOut?: string;
+  amountFee?: string;
+  amountInAsset?: string;
+  amountOutAsset?: string;
+  amountFeeAsset?: string;
+  /** Fiat amount the client is told to transfer. */
   sellAmount?: string;
-  /** Epoch seconds when the reserved quote stops being honoured. */
+  /** Epoch seconds when the reserved firm quote stops being honoured. */
   quoteExpiresAt?: number;
-  /** True when the anchor offered no firm quote. */
+  /** True when the anchor offered no firm quote for this transfer. */
   indicative?: boolean;
-  /** True when the quote expired and the client must accept a new figure. */
+  /** True when the client must accept a new figure to keep the hold. */
   needsNewQuote?: boolean;
-  replacementSellAmount?: string;
+  /** True when a late transfer credited less USDC than the deposit. */
   shortfall?: boolean;
+}
+
+function railOf(booking: BookingRow): LocalDepositRail {
+  return booking.anchorDepositRail === "sep24" ? "sep24" : "sep6";
 }
 
 function toView(
   booking: BookingRow,
-  extras: { stale?: boolean; reason?: string; needsNewQuote?: boolean; replacementSellAmount?: string; shortfall?: boolean } = {},
+  nowSeconds: number,
+  extras: { stale?: boolean; reason?: string } = {},
 ): LocalDepositView {
   const raw = booking.anchorDepositStatus ?? "pending_user_transfer_start";
   const status = mapSep6Status(raw);
+  const rail = railOf(booking);
   return {
     status,
     statusLabel: STATUS_WORDS[status],
+    rail,
+    interactiveUrl: rail === "sep24" ? (booking.anchorDepositMoreInfoUrl ?? undefined) : undefined,
     bankDetails: parseBankDetails(booking.anchorDepositBankDetails),
     moreInfoUrl: booking.anchorDepositMoreInfoUrl ?? undefined,
     expiresAt: booking.anchorDepositExpiresAt ?? undefined,
@@ -306,69 +358,33 @@ function toView(
     sandbox: isSandboxAnchor(),
     stale: extras.stale,
     reason: extras.reason ?? (status === "failed" ? "The transfer did not go through. You can try again or pay with your wallet." : undefined),
+    needsReauth: booking.anchorDepositNeedsReauth === 1 ? true : undefined,
+    amountIn: booking.anchorDepositAmountIn ?? undefined,
+    amountOut: booking.anchorDepositAmountOut ?? undefined,
+    amountFee: booking.anchorDepositAmountFee ?? undefined,
+    amountInAsset: booking.anchorDepositAmountInAsset ?? undefined,
+    amountOutAsset: booking.anchorDepositAmountOutAsset ?? undefined,
+    amountFeeAsset: booking.anchorDepositAmountFeeAsset ?? undefined,
     sellAmount: booking.anchorQuoteSellAmount ?? undefined,
-    quoteExpiresAt: booking.anchorQuoteExpiresAt ?? undefined,
+    quoteExpiresAt: firmQuoteExpiresAt(booking),
     indicative: booking.anchorQuoteIndicative === 1 ? true : undefined,
-    needsNewQuote: extras.needsNewQuote,
-    replacementSellAmount: extras.replacementSellAmount,
-    shortfall: extras.shortfall,
+    needsNewQuote: needsNewQuote(booking, nowSeconds) || undefined,
+    shortfall: isQuoteShortfall(booking) || undefined,
   };
 }
 
-function holdCap(booking: BookingRow, nowSeconds: number): number {
-  const natural = nowSeconds + HOLD_DURATION_SECONDS;
-  if (booking.anchorQuoteIndicative === 1 || booking.anchorQuoteExpiresAt === null) return natural;
-  return Math.min(natural, booking.anchorQuoteExpiresAt);
-}
-
-function quoteExpired(booking: BookingRow, nowSeconds: number): boolean {
-  return booking.anchorQuoteIndicative !== 1 && booking.anchorQuoteExpiresAt !== null && nowSeconds >= booking.anchorQuoteExpiresAt;
-}
-
-async function reserveQuote(
+/** Reads the stored local-deposit state. Does not call the anchor. */
+export async function readLocalDeposit(
   db: Db,
-  booking: BookingRow,
-  token: string,
-  deps: LocalDepositDeps,
-): Promise<{ sellAmount: string; quoteId?: string }> {
-  try {
-    const firm: FirmQuote = await requestFirmQuote(
-      { amount: booking.depositAmount },
-      { token, fetchImpl: deps.fetchImpl, now: deps.now },
-    );
-    const sellAmount = roundToDecimals(firm.sellAmount, firm.decimals);
-    await setAnchorQuote(db, booking.id, {
-      id: firm.id,
-      sellAmount,
-      buyAmount: firm.buyAmount,
-      fee: firm.fee ?? null,
-      feeAsset: firm.feeAsset ?? null,
-      expiresAt: firm.expiresAt,
-      indicative: false,
-    });
-    return { sellAmount, quoteId: firm.id };
-  } catch (error) {
-    if (!(error instanceof FirmQuoteUnsupportedError)) throw error;
-    const quote = await fetchIndicativePrice({ amount: booking.depositAmount }, { fetchImpl: deps.fetchImpl, now: deps.now });
-    const sellAmount = toConfiguredDecimalPlaces(quote.fiat.amount, quote.fiat.decimals);
-    await setAnchorQuote(db, booking.id, {
-      id: null,
-      sellAmount,
-      buyAmount: quote.amount,
-      fee: null,
-      feeAsset: null,
-      expiresAt: quote.expiresAt,
-      indicative: true,
-    });
-    return { sellAmount };
+  bookingId: string,
+  walletAddress: string,
+  deps: LocalDepositDeps = {},
+): Promise<LocalDepositView> {
+  const booking = await getBookingForClient(db, bookingId, walletAddress);
+  if (!booking.anchorDepositId) {
+    throw new BookingEscrowStateError("No local-currency transfer is in progress for this booking.");
   }
-}
-
-function usdcDecimalCovers(amountOut: string, depositSmallest: string): boolean {
-  if (!/^\d+(\.\d+)?$/.test(amountOut.trim()) || !/^\d+$/.test(depositSmallest)) return false;
-  const [whole = "0", fraction = ""] = amountOut.trim().split(".");
-  const units = BigInt(whole) * 10_000_000n + BigInt((fraction + "0000000").slice(0, 7));
-  return units >= BigInt(depositSmallest);
+  return toView(booking, resolveLocalDepositClock(deps).nowSeconds());
 }
 
 async function loadOwnedHold(db: Db, bookingId: string, walletAddress: string, nowSeconds: number): Promise<BookingRow> {
@@ -383,7 +399,7 @@ export async function beginBookingAnchorAuth(
   walletAddress: string,
   deps: LocalDepositDeps = {},
 ) {
-  const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  const nowSeconds = resolveLocalDepositClock(deps).nowSeconds();
   await loadOwnedHold(db, bookingId, walletAddress, nowSeconds);
   return beginAnchorSep10(db, walletAddress, authDeps(deps));
 }
@@ -395,21 +411,23 @@ export async function completeBookingAnchorAuth(
   signedXdr: string,
   deps: LocalDepositDeps = {},
 ): Promise<void> {
-  const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  const nowSeconds = resolveLocalDepositClock(deps).nowSeconds();
   await loadOwnedHold(db, bookingId, walletAddress, nowSeconds);
   await completeAnchorSep10(db, walletAddress, signedXdr, authDeps(deps));
 }
 
 export type OpenLocalDepositResult =
   | { needsTrustline: true; unsignedXdr: string }
-  | ({ needsTrustline?: false } & LocalDepositView);
+  | ({ needsTrustline?: false } & LocalDepositView)
+  | { needsIdentity: true; fields: Sep12Field[]; existing: Record<string, unknown> };
 
 async function enforceLimits(
   depositAmount: string,
   fetchImpl: AnchorFetchLike | undefined,
   now?: () => number,
+  rail: LocalDepositRail = "sep6",
 ): Promise<void> {
-  const limits = await fetchSep6DepositLimits({ fetchImpl });
+  const limits = rail === "sep24" ? await fetchSep24DepositInfo({ fetchImpl }) : await fetchSep6DepositLimits({ fetchImpl });
   if (!limits.minAmount && !limits.maxAmount) {
     return;
   }
@@ -441,15 +459,22 @@ async function persistOpened(
   bookingId: string,
   opened: { id: string; bankDetails: BankDetails; moreInfoUrl?: string; expiresAt?: string; amountIn?: string },
   nowMs: number,
+  rail: LocalDepositRail,
   extraStatus?: string,
 ): Promise<void> {
   const stored = await setAnchorDeposit(db, bookingId, {
     id: opened.id,
+    rail,
     status: extraStatus ?? "pending_user_transfer_start",
     moreInfoUrl: opened.moreInfoUrl,
     bankDetailsJson: snapshotBankDetails(opened.bankDetails),
     expiresAt: parseExpiresAt(opened.expiresAt, nowMs) ?? null,
     amountIn: opened.amountIn ?? null,
+    amountOut: null,
+    amountFee: null,
+    amountInAsset: null,
+    amountOutAsset: null,
+    amountFeeAsset: null,
     updatedAt: Math.floor(nowMs / 1000),
   });
   if (!stored) {
@@ -459,29 +484,152 @@ async function persistOpened(
   }
 }
 
+/** Issue #253: prices one transfer. A SEP-6 deposit reserves a firm quote for
+ * exactly the deposit's USDC amount; an anchor without firm quotes, and the
+ * SEP-24 rail, stay on the indicative price and say so. */
+async function quoteTransfer(
+  booking: BookingRow,
+  token: string,
+  deps: LocalDepositDeps,
+  rail: LocalDepositRail,
+): Promise<AnchorQuoteSnapshot> {
+  const clock = resolveLocalDepositClock(deps);
+  if (rail === "sep6") {
+    try {
+      const firm = await requestFirmQuote({ amount: booking.depositAmount }, { token, fetchImpl: deps.fetchImpl, clock });
+      return {
+        id: firm.id,
+        sellAmount: roundUpToDecimals(firm.sellAmount, firm.decimals),
+        buyAmount: firm.buyAmount,
+        fee: firm.fee ?? null,
+        feeAsset: firm.feeAsset ?? null,
+        expiresAt: firm.expiresAt,
+        indicative: false,
+      };
+    } catch (error) {
+      if (!(error instanceof FirmQuoteUnsupportedError)) throw error;
+    }
+  }
+  const quote = await fetchIndicativePrice({ amount: booking.depositAmount }, { fetchImpl: deps.fetchImpl, clock });
+  return {
+    id: null,
+    sellAmount: toConfiguredDecimalPlaces(quote.fiat.amount, quote.fiat.decimals),
+    buyAmount: smallestUnitToStellarAmount(booking.depositAmount),
+    fee: null,
+    feeAsset: null,
+    expiresAt: quote.expiresAt,
+    indicative: true,
+  };
+}
+
+/** Issue #254: picks the local-currency rail from what the anchor
+ * advertises in `stellar.toml` (and, for SEP-24, its `/info` document).
+ * The configured override wins when it names a rail the anchor declares;
+ * `auto` prefers SEP-6 when both exist. */
+async function selectDepositRail(
+  fetchImpl: AnchorFetchLike | undefined,
+  override: "auto" | "sep6" | "sep24",
+): Promise<LocalDepositRail> {
+  let endpoints;
+  try {
+    endpoints = await discoverAnchorSepEndpoints(config.anchorHomeDomain, fetchImpl);
+  } catch (cause) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    throw new AnchorUnavailableError(`Could not resolve ${config.anchorHomeDomain}'s deposit rail: ${reason}`);
+  }
+  if (override === "sep6") {
+    if (!endpoints.transferServer) {
+      throw new AnchorUnavailableError(`${config.anchorHomeDomain}'s stellar.toml does not declare TRANSFER_SERVER`);
+    }
+    return "sep6";
+  }
+  if (override === "sep24") {
+    if (!endpoints.interactiveTransferServer) {
+      throw new AnchorUnavailableError(
+        `${config.anchorHomeDomain}'s stellar.toml does not declare TRANSFER_SERVER_SEP0024`,
+      );
+    }
+    return "sep24";
+  }
+  if (endpoints.transferServer) return "sep6";
+  if (endpoints.interactiveTransferServer) {
+    const info = await fetchSep24DepositInfo({ fetchImpl });
+    if (info.enabled) return "sep24";
+    throw new AnchorUnavailableError(
+      `${config.anchorHomeDomain}'s SEP-24 info does not advertise an interactive deposit for ${info.assetCode}`,
+    );
+  }
+  throw new AnchorUnavailableError(
+    `${config.anchorHomeDomain}'s stellar.toml declares neither TRANSFER_SERVER nor TRANSFER_SERVER_SEP0024`,
+  );
+}
+
 async function openAgainstAnchor(
   db: Db,
   booking: BookingRow,
   walletAddress: string,
   deps: LocalDepositDeps,
+  rail: LocalDepositRail,
   confirmedTryAmount?: string,
-): Promise<LocalDepositView> {
-  const nowMs = deps.now?.() ?? Date.now();
+): Promise<LocalDepositView | { needsIdentity: true; fields: Sep12Field[]; existing: Record<string, unknown> }> {
+  const clock = resolveLocalDepositClock(deps);
+  const nowMs = clock.nowMs();
   const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
-  await ensureSep12Approved({ token, account: walletAddress }, { fetchImpl: deps.fetchImpl });
-  const reserved = await reserveQuote(db, booking, token, deps);
-  const opened = await openSep6Deposit(
-    { token, account: walletAddress, amount: reserved.sellAmount, memo: booking.id.slice(0, 28), quoteId: reserved.quoteId },
-    { fetchImpl: deps.fetchImpl },
-  );
-  await persistOpened(db, booking.id, opened, nowMs);
+
+  // Issue #258: only an ACCEPTED customer may open a deposit. The anchor
+  // client still allows the sandbox's minimal account registration, but
+  // PENDING, PROCESSING, REJECTED and unknown statuses never proceed.
+  try {
+    await ensureSep12Approved({ token, account: walletAddress }, { fetchImpl: deps.fetchImpl });
+  } catch (error) {
+    if (error instanceof Sep12NeedsInfoError) {
+      return { needsIdentity: true, fields: error.fields, existing: error.existing };
+    }
+    throw error;
+  }
+
+  const quote = await quoteTransfer(booking, token, deps, rail);
+  if (rail === "sep24") {
+    const opened = await openSep24Deposit(
+      { token, account: walletAddress, amount: quote.sellAmount, memo: booking.id.slice(0, 28) },
+      { fetchImpl: deps.fetchImpl },
+    );
+    await persistOpened(
+      db,
+      booking.id,
+      { id: opened.id, bankDetails: {}, moreInfoUrl: opened.url, expiresAt: opened.expiresAt },
+      nowMs,
+      "sep24",
+    );
+  } else {
+    const opened = await openSep6Deposit(
+      {
+        token,
+        account: walletAddress,
+        amount: quote.sellAmount,
+        memo: booking.id.slice(0, 28),
+        quoteId: quote.id ?? undefined,
+      },
+      { fetchImpl: deps.fetchImpl },
+    );
+    await persistOpened(db, booking.id, opened, nowMs, "sep6");
+  }
+  // Stored only once the anchor accepted the transfer, so a failed attempt
+  // never leaves the previous transfer paired with a quote it does not use.
+  await setAnchorQuote(db, booking.id, quote);
+
+  const nowSeconds = clock.nowSeconds();
   const quoted = await getBookingForClient(db, booking.id, walletAddress);
-  const nextHold = holdCap(quoted, Math.floor(nowMs / 1000));
-  if (quoted.holdExpiresAt === null || nextHold > quoted.holdExpiresAt) {
-    await extendHoldExpiresAt(db, booking.id, nextHold);
+  let holdExpiresAt = capHoldToQuote(quoted, nowSeconds + HOLD_DURATION_SECONDS);
+  if (needsNewQuote(booking, nowSeconds)) {
+    // Accepting new figures must not keep an unpaid slot forever.
+    holdExpiresAt = Math.min(holdExpiresAt, Math.floor(booking.createdAt / 1000) + MAX_HOLD_EXTENSION_SECONDS);
+  }
+  if (quoted.holdExpiresAt === null || holdExpiresAt > quoted.holdExpiresAt) {
+    await extendHoldExpiresAt(db, booking.id, holdExpiresAt);
   }
   const fresh = await getBookingForClient(db, booking.id, walletAddress);
-  return toView(fresh);
+  return toView(fresh, nowSeconds);
 }
 
 export async function openLocalDeposit(
@@ -490,36 +638,22 @@ export async function openLocalDeposit(
   walletAddress: string,
   deps: LocalDepositDeps = {},
 ): Promise<OpenLocalDepositResult> {
-  const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  const nowSeconds = resolveLocalDepositClock(deps).nowSeconds();
   const booking = await loadOwnedHold(db, bookingId, walletAddress, nowSeconds);
   if (booking.escrowState !== null) {
     throw new BookingEscrowStateError("This booking's deposit is already locked.");
   }
 
   if (booking.anchorDepositId && booking.anchorDepositStatus && mapSep6Status(booking.anchorDepositStatus) !== "failed") {
-    if (quoteExpired(booking, nowSeconds) && deps.confirmedQuote) {
-      const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
-      const reserved = await reserveQuote(db, booking, token, deps);
-      const accepted = toConfiguredDecimalPlaces(deps.confirmedQuote.fiat.amount, 2);
-      if (accepted !== reserved.sellAmount) {
-        throw new QuoteMismatchError("The new figure changed. Accept the amount shown before continuing.");
-      }
-      const quoted = await getBookingForClient(db, booking.id, walletAddress);
-      const nextHold = holdCap(quoted, nowSeconds);
-      if (quoted.holdExpiresAt === null || nextHold > quoted.holdExpiresAt) {
-        await extendHoldExpiresAt(db, booking.id, nextHold);
-      }
-      const fresh = await getBookingForClient(db, booking.id, walletAddress);
-      return toView(fresh);
-    }
-    if (quoteExpired(booking, nowSeconds)) {
-      return toView(booking, {
-        needsNewQuote: true,
-        replacementSellAmount: booking.anchorQuoteSellAmount ?? undefined,
-        reason: "The quoted figure has expired. Accept a new figure to keep this hold.",
-      });
-    }
-    return toView(booking);
+    if (!deps.confirmedQuote || !needsNewQuote(booking, nowSeconds)) return toView(booking, nowSeconds);
+    // Issue #253: the client accepted a new figure. Ask the anchor first: a
+    // bank transfer that already arrived keeps its own quote and is never
+    // replaced by a second one.
+    const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
+    await refreshDepositFromAnchor(db, booking, token, { fetchImpl: deps.fetchImpl, clock: resolveLocalDepositClock(deps) });
+    const current = await getBookingForClient(db, bookingId, walletAddress);
+    if (!needsNewQuote(current, nowSeconds)) return toView(current, nowSeconds);
+    return startAnchorDeposit(db, current, walletAddress, { ...deps, rail: "sep6" }, nowSeconds);
   }
 
   // Story #19: retry a failed anchor deposit without starting a new hold
@@ -541,7 +675,8 @@ async function startAnchorDeposit(
   nowSeconds: number,
 ): Promise<OpenLocalDepositResult> {
   await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
-  await enforceLimits(booking.depositAmount, deps.fetchImpl, deps.now);
+  const rail = await selectDepositRail(deps.fetchImpl, deps.rail ?? config.anchorDepositRail);
+  await enforceLimits(booking.depositAmount, deps.fetchImpl, deps.now, rail);
 
   const usdc = await resolveUsdcAsset({ fetchImpl: deps.fetchImpl });
   const hasTrustline = deps.hasTrustline ?? accountHasUsdcTrustline;
@@ -561,7 +696,19 @@ async function startAnchorDeposit(
   const confirmedTryAmount = deps.confirmedQuote
     ? await confirmedQuoteAmount(booking, deps.confirmedQuote, nowSeconds, deps)
     : undefined;
-  return openAgainstAnchor(db, booking, walletAddress, deps, confirmedTryAmount);
+  return openAgainstAnchor(db, booking, walletAddress, deps, rail, confirmedTryAmount);
+}
+
+/** Issue #254: opens the interactive (SEP-24) rail for a held booking. An
+ * already-open SEP-6 transfer on this booking is returned as-is rather than
+ * replaced, so the client never ends up with two transfers in flight. */
+export async function openInteractiveLocalDeposit(
+  db: Db,
+  bookingId: string,
+  walletAddress: string,
+  deps: LocalDepositDeps = {},
+): Promise<OpenLocalDepositResult> {
+  return openLocalDeposit(db, bookingId, walletAddress, { ...deps, rail: "sep24" });
 }
 
 /** Story #19: retry a failed anchor deposit without starting a new hold.
@@ -573,7 +720,7 @@ export async function retryFailedDeposit(
   walletAddress: string,
   deps: LocalDepositDeps,
 ): Promise<OpenLocalDepositResult> {
-  const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  const nowSeconds = resolveLocalDepositClock(deps).nowSeconds();
   requireHoldNotExpired(booking, nowSeconds);
   if (booking.escrowState !== null) {
     throw new BookingEscrowStateError("This booking's deposit is already locked.");
@@ -587,6 +734,33 @@ export async function retryFailedDeposit(
   return startAnchorDeposit(db, booking, walletAddress, deps, nowSeconds);
 }
 
+/** Issue #258: submits SEP-12 identity field values for a deposit and,
+ * once the anchor approves them, proceeds to open the deposit
+ * (automatic resume on approval). If the anchor still needs information,
+ * returns the updated field set so the client can correct and resubmit.
+ */
+export async function submitLocalDepositIdentity(
+  db: Db,
+  bookingId: string,
+  walletAddress: string,
+  fields: Record<string, string>,
+  deps: LocalDepositDeps = {},
+): Promise<OpenLocalDepositResult> {
+  const nowSeconds = resolveLocalDepositClock(deps).nowSeconds();
+  const booking = await loadOwnedHold(db, bookingId, walletAddress, nowSeconds);
+  if (booking.escrowState !== null) {
+    throw new BookingEscrowStateError("This booking's deposit is already locked.");
+  }
+  const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
+  await submitCustomerFields({ token, account: walletAddress, fields }, { fetchImpl: deps.fetchImpl });
+
+  // Resume through the ordinary open path so every guard still applies: an
+  // already-open transfer is returned rather than replaced, limits and the
+  // trustline are checked, and only an ACCEPTED customer opens a deposit
+  // (NEEDS_INFO returns the updated form; anything else never proceeds).
+  return openLocalDeposit(db, bookingId, walletAddress, deps);
+}
+
 export async function submitLocalDepositTrustline(
   db: Db,
   bookingId: string,
@@ -594,7 +768,7 @@ export async function submitLocalDepositTrustline(
   signedXdr: string,
   deps: LocalDepositDeps = {},
 ): Promise<OpenLocalDepositResult> {
-  const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  const nowSeconds = resolveLocalDepositClock(deps).nowSeconds();
   const booking = await loadOwnedHold(db, bookingId, walletAddress, nowSeconds);
   if (!booking.anchorTrustlineTxHash) {
     throw new XdrMismatchError();
@@ -614,7 +788,8 @@ export async function submitLocalDepositTrustline(
   const confirmedTryAmount = deps.confirmedQuote
     ? await confirmedQuoteAmount(booking, deps.confirmedQuote, nowSeconds, deps)
     : undefined;
-  return openAgainstAnchor(db, booking, walletAddress, deps, confirmedTryAmount);
+  const rail = await selectDepositRail(deps.fetchImpl, deps.rail ?? config.anchorDepositRail);
+  return openAgainstAnchor(db, booking, walletAddress, deps, rail, confirmedTryAmount);
 }
 
 export async function pollLocalDeposit(
@@ -623,15 +798,19 @@ export async function pollLocalDeposit(
   walletAddress: string,
   deps: LocalDepositDeps = {},
 ): Promise<LocalDepositView> {
-  const nowMs = deps.now?.() ?? Date.now();
-  const nowSeconds = Math.floor(nowMs / 1000);
+  const clock = resolveLocalDepositClock(deps);
+  const nowMs = clock.nowMs();
+  const nowSeconds = clock.nowSeconds();
   const booking = await loadOwnedHold(db, bookingId, walletAddress, nowSeconds);
   if (!booking.anchorDepositId) {
     throw new BookingEscrowStateError("No local-currency transfer is in progress for this booking.");
   }
   try {
     const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
-    const tx: Sep6Transaction = await fetchSep6Transaction(booking.anchorDepositId, token, { fetchImpl: deps.fetchImpl });
+    const tx: Sep6Transaction =
+      railOf(booking) === "sep24"
+        ? await fetchSep24Transaction(booking.anchorDepositId, token, { fetchImpl: deps.fetchImpl })
+        : await fetchSep6Transaction(booking.anchorDepositId, token, { fetchImpl: deps.fetchImpl });
     const ui = mapSep6Status(tx.status);
     await setAnchorDeposit(db, bookingId, {
       id: tx.id,
@@ -640,48 +819,22 @@ export async function pollLocalDeposit(
       bankDetailsJson: booking.anchorDepositBankDetails ?? snapshotBankDetails(tx.bankDetails),
       expiresAt: parseExpiresAt(tx.expiresAt, nowMs) ?? booking.anchorDepositExpiresAt,
       amountIn: tx.amountIn ?? booking.anchorDepositAmountIn,
+      amountOut: tx.amountOut ?? booking.anchorDepositAmountOut,
+      amountFee: tx.amountFee ?? booking.anchorDepositAmountFee,
+      amountInAsset: tx.amountInAsset ?? booking.anchorDepositAmountInAsset,
+      amountOutAsset: tx.amountOutAsset ?? booking.anchorDepositAmountOutAsset,
+      amountFeeAsset: tx.amountFeeAsset ?? booking.anchorDepositAmountFeeAsset,
       updatedAt: nowSeconds,
     });
-    const stored = await getBookingForClient(db, bookingId, walletAddress);
-    if (ui === "received" && quoteExpired(stored, nowSeconds)) {
-      const covers = tx.amountOut === undefined || usdcDecimalCovers(tx.amountOut, stored.depositAmount);
-      const fresh = stored;
-      if (!covers) {
-        return toView(fresh, {
-          shortfall: true,
-          reason: "The transfer completed after the quote expired and the USDC credited is short of the deposit.",
-        });
-      }
-      return toView(fresh, { reason: tx.message });
-    }
     if (ui === "waiting" || ui === "paying" || ui === "needs_trustline") {
-      if (quoteExpired(stored, nowSeconds)) {
-        let replacement = stored.anchorQuoteSellAmount ?? undefined;
-        try {
-          const preview = await fetchIndicativePrice(
-            { amount: stored.depositAmount },
-            { fetchImpl: deps.fetchImpl, now: deps.now, forceRefresh: true },
-          );
-          replacement = toConfiguredDecimalPlaces(preview.fiat.amount, preview.fiat.decimals);
-        } catch {
-          // Keep the last quoted figure when a replacement cannot be read.
-        }
-        return toView(stored, {
-          needsNewQuote: true,
-          replacementSellAmount: replacement,
-          reason: "The quoted figure has expired. Accept the new figure to keep this hold.",
-        });
-      }
-      const nextHold = holdCap(stored, nowSeconds);
-      if (stored.holdExpiresAt === null || nextHold > stored.holdExpiresAt) {
-        await extendHoldExpiresAt(db, bookingId, nextHold);
-      }
+      const nextHold = capHoldToQuote(booking, nowSeconds + HOLD_DURATION_SECONDS);
+      await extendHoldExpiresAt(db, bookingId, Math.max(booking.holdExpiresAt ?? 0, nextHold));
     }
     const fresh = await getBookingForClient(db, bookingId, walletAddress);
-    return toView(fresh, { reason: tx.message });
+    return toView(fresh, nowSeconds, { reason: tx.message });
   } catch (error) {
     if (error instanceof BookingHoldExpiredError) throw error;
-    return toView(booking, { stale: true });
+    return toView(booking, nowSeconds, { stale: true });
   }
 }
 
@@ -694,7 +847,7 @@ export async function simulateLocalDeposit(
   if (!isSandboxAnchor()) {
     throw new SandboxOnlyError();
   }
-  const nowSeconds = Math.floor((deps.now?.() ?? Date.now()) / 1000);
+  const nowSeconds = resolveLocalDepositClock(deps).nowSeconds();
   const booking = await loadOwnedHold(db, bookingId, walletAddress, nowSeconds);
   if (!booking.anchorDepositId) {
     throw new BookingEscrowStateError("No local-currency transfer is in progress for this booking.");
@@ -703,5 +856,8 @@ export async function simulateLocalDeposit(
   const quote = await fetchIndicativePrice({ amount: booking.depositAmount }, { fetchImpl: deps.fetchImpl });
   const amount = toConfiguredDecimalPlaces(rawAmount, quote.fiat.decimals);
   await simulateSep6BankTransfer(booking.anchorDepositId, amount, { fetchImpl: deps.fetchImpl });
-  return pollLocalDeposit(db, bookingId, walletAddress, deps);
+  const token = await requireFreshAnchorJwt(db, walletAddress, authDeps(deps));
+  await refreshDepositFromAnchor(db, booking, token, { fetchImpl: deps.fetchImpl, now: deps.now });
+  const fresh = await getBookingForClient(db, bookingId, walletAddress);
+  return toView(fresh, nowSeconds);
 }

@@ -4,6 +4,7 @@
  * anchor comes from `stellar.toml` (AD-10). Status strings stay as the
  * anchor sent them; mapping to plain words is the service layer's job.
  */
+import { systemClock } from "../clock.js";
 import { config } from "../config.js";
 import { AnchorDepositError, AnchorUnavailableError } from "./errors.js";
 import {
@@ -14,6 +15,7 @@ import {
 } from "./http.js";
 import { discoverAnchorSepEndpoints } from "./stellar-toml.js";
 import { resolveUsdcAsset } from "./usdc.js";
+import type { AnchorCacheStore } from "../cache/store.js";
 
 export type AnchorFetch = AnchorFetchLike;
 
@@ -59,16 +61,59 @@ export interface Sep6Transaction {
   moreInfoUrl?: string;
   expiresAt?: string;
   amountIn?: string;
-  /** USDC credited by a completed deposit, when the anchor reports it. */
   amountOut?: string;
+  amountFee?: string;
+  amountInAsset?: string;
+  amountOutAsset?: string;
+  amountFeeAsset?: string;
   bankDetails: BankDetails;
+}
+
+/** Local-currency amounts use the anchor's usual two display decimals.
+ * USDC amounts use Stellar's seven. A comma separator or extra fractional
+ * digits is not a decimal this path will store or add. */
+export const FIAT_AMOUNT_DECIMALS = 2;
+export const USDC_AMOUNT_DECIMALS = 7;
+
+/** Returns the trimmed decimal when `value` is a non-negative decimal with
+ * at most `maxDecimals` fractional digits. Anything else, including a comma
+ * separator, is `undefined` -- callers must not run arithmetic on it. */
+export function validatedDecimalAmount(value: unknown, maxDecimals: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(trimmed);
+  if (!match) return undefined;
+  const fraction = match[2] ?? "";
+  if (fraction.length > maxDecimals) return undefined;
+  return trimmed;
+}
+
+function optionalAsset(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
 }
 
 export interface Sep6Options {
   fetchImpl?: AnchorFetchLike;
+  /** DB-backed cache store for resolved SEP-6 transfer server and limits. */
+  store?: AnchorCacheStore;
 }
 
-async function resolveTransferServer(fetchImpl: AnchorFetchLike): Promise<{ transferServer: string; assetCode: string }> {
+async function resolveTransferServer(
+  fetchImpl: AnchorFetchLike,
+  store?: AnchorCacheStore,
+): Promise<{ transferServer: string; assetCode: string }> {
+  const homeDomain = config.anchorHomeDomain;
+  const limitsKey = `sep6:limits:${homeDomain}`;
+
+  // Try the DB-backed store first for the resolved transfer server + asset code.
+  if (store) {
+    const lookup = store.lookup(limitsKey, systemClock.nowMs());
+    if (lookup && !lookup.stale) {
+      const parsed = JSON.parse(lookup.value) as { transferServer: string; assetCode: string };
+      return { transferServer: parsed.transferServer, assetCode: parsed.assetCode };
+    }
+  }
+
   let endpoints;
   let usdc;
   try {
@@ -83,7 +128,11 @@ async function resolveTransferServer(fetchImpl: AnchorFetchLike): Promise<{ tran
   if (!endpoints.transferServer) {
     throw new AnchorUnavailableError(`${config.anchorHomeDomain}'s stellar.toml does not declare TRANSFER_SERVER`);
   }
-  return { transferServer: endpoints.transferServer.replace(/\/$/, ""), assetCode: usdc.code };
+  const result = { transferServer: endpoints.transferServer.replace(/\/$/, ""), assetCode: usdc.code };
+  if (store) {
+    store.store(limitsKey, JSON.stringify(result), 10 * 60_000, 24 * 60_000, systemClock.nowMs());
+  }
+  return result;
 }
 
 function instructionValue(instructions: unknown, key: string): string | undefined {
@@ -131,20 +180,34 @@ function parseTransactionEnvelope(body: unknown): Record<string, unknown> {
   return body as Record<string, unknown>;
 }
 
-function parseSep6Transaction(body: unknown): Sep6Transaction {
+export function parseSep6Transaction(body: unknown, railLabel = "SEP-6"): Sep6Transaction {
   const tx = parseTransactionEnvelope(body);
   const id = typeof tx.id === "string" ? tx.id.trim() : "";
   const status = typeof tx.status === "string" ? tx.status.trim() : "";
   if (!id || !status) {
-    throw new AnchorDepositError(`${config.anchorHomeDomain}'s SEP-6 transaction response was missing id or status`);
+    throw new AnchorDepositError(`${config.anchorHomeDomain}'s ${railLabel} transaction response was missing id or status`);
   }
   const message = typeof tx.message === "string" && tx.message.trim() !== "" ? tx.message.trim() : undefined;
   const moreInfoUrl =
     typeof tx.more_info_url === "string" && tx.more_info_url.trim() !== "" ? tx.more_info_url.trim() : undefined;
   const expiresAt = typeof tx.expires_at === "string" && tx.expires_at.trim() !== "" ? tx.expires_at.trim() : undefined;
-  const amountIn = typeof tx.amount_in === "string" && tx.amount_in.trim() !== "" ? tx.amount_in.trim() : undefined;
-  const amountOut = typeof tx.amount_out === "string" && tx.amount_out.trim() !== "" ? tx.amount_out.trim() : undefined;
-  return { id, status, message, moreInfoUrl, expiresAt, amountIn, amountOut, bankDetails: parseBankDetails({ ...tx, instructions: tx.instructions }) };
+  const amountIn = validatedDecimalAmount(tx.amount_in, FIAT_AMOUNT_DECIMALS);
+  const amountOut = validatedDecimalAmount(tx.amount_out, USDC_AMOUNT_DECIMALS);
+  const amountFee = validatedDecimalAmount(tx.amount_fee, USDC_AMOUNT_DECIMALS);
+  return {
+    id,
+    status,
+    message,
+    moreInfoUrl,
+    expiresAt,
+    amountIn,
+    amountOut,
+    amountFee,
+    amountInAsset: optionalAsset(tx.amount_in_asset),
+    amountOutAsset: optionalAsset(tx.amount_out_asset),
+    amountFeeAsset: optionalAsset(tx.amount_fee_asset),
+    bankDetails: parseBankDetails({ ...tx, instructions: tx.instructions }),
+  };
 }
 
 /** Reads advertised min/max from `/sep6/info` for the anchor's USDC
@@ -152,7 +215,7 @@ function parseSep6Transaction(body: unknown): Sep6Transaction {
  * then skips the range check rather than inventing 50–3000 TRY. */
 export async function fetchSep6DepositLimits(options: Sep6Options = {}): Promise<Sep6Limits> {
   const fetchImpl = options.fetchImpl ?? defaultAnchorFetch;
-  const { transferServer, assetCode } = await resolveTransferServer(fetchImpl);
+  const { transferServer, assetCode } = await resolveTransferServer(fetchImpl, options.store);
   let response: Pick<Response, "ok" | "status" | "json" | "text">;
   try {
     response = await fetchImpl(`${transferServer}/info`, { method: "GET" });
@@ -228,8 +291,7 @@ export async function openSep6Deposit(
   // an expiry.
   const expiresAt =
     typeof root.expires_at === "string" && root.expires_at.trim() !== "" ? root.expires_at.trim() : undefined;
-  const amountIn =
-    typeof root.amount_in === "string" && root.amount_in.trim() !== "" ? root.amount_in.trim() : params.amount;
+  const amountIn = validatedDecimalAmount(root.amount_in, FIAT_AMOUNT_DECIMALS) ?? validatedDecimalAmount(params.amount, FIAT_AMOUNT_DECIMALS);
   return { id, bankDetails: parseBankDetails(body), moreInfoUrl, expiresAt, amountIn };
 }
 

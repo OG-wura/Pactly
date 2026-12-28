@@ -1,7 +1,7 @@
 /**
- * Story 2.2: the anchor's SEP-38 indicative price -- read-only, never a
- * firm `quote_id` reservation (that belongs to Stories 2.3/2.4, which
- * actually move money). Every amount in the product is USDC; this is the
+ * Story 2.2: the anchor's SEP-38 indicative price -- read-only. Issue #253
+ * adds `requestFirmQuote`, the reservation a local-currency deposit pays
+ * against; every other caller stays indicative. Every amount in the product is USDC; this is the
  * one place that asks the anchor's own `sep38/price` what a USDC amount is
  * worth in whatever fiat currency the anchor advertises (NFR12: never a
  * hard-coded TRY), so the client can see the local-currency equivalent
@@ -28,7 +28,9 @@
  *    amounts does not hammer the anchor with one request per pixel of
  *    difference below what anyone can see.
  */
+import { clockFromMsFn, systemClock, type Clock } from "../clock.js";
 import { config } from "../config.js";
+import { outboundFetch } from "../http/outbound.js";
 import {
   AmountOutOfRangeError,
   AnchorQuoteUnavailableError,
@@ -37,8 +39,8 @@ import {
 } from "./errors.js";
 import { discoverAnchorSepEndpoints } from "./stellar-toml.js";
 import { resolveUsdcAsset } from "./usdc.js";
+import type { AnchorCacheStore } from "../cache/store.js";
 
-const REQUEST_TIMEOUT_MS = 10_000;
 const PRICE_CACHE_TTL_MS = 60_000;
 /** A quote that carries no age of its own is honoured for one minute -- the
  * same window as the price cache. A shorter age advertised by the anchor
@@ -69,7 +71,7 @@ function defaultFetch(
   url: string,
   init?: { method?: string; headers?: Record<string, string>; body?: string },
 ): Promise<Pick<Response, "ok" | "status" | "json" | "text">> {
-  return fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  return outboundFetch(url, init);
 }
 
 /** Reads a JSON body, translating a body that is not valid JSON (or a
@@ -141,12 +143,27 @@ interface Sep38InfoAsset {
  * reached or its `stellar.toml`/`sep38/info` do not parse, and
  * {@link AnchorQuoteUnsupportedError} if the anchor simply does not offer
  * this pair. */
-async function resolveQuoteConfig(fetchImpl: Sep38FetchLike, forceRefresh: boolean): Promise<AnchorQuoteConfig> {
+async function resolveQuoteConfig(
+  fetchImpl: Sep38FetchLike,
+  forceRefresh: boolean,
+  store?: AnchorCacheStore,
+): Promise<AnchorQuoteConfig> {
   if (cachedConfig && !forceRefresh) {
     return cachedConfig;
   }
 
   const homeDomain = config.anchorHomeDomain;
+  const configKey = `sep38:config:${homeDomain}`;
+
+  // Try the DB-backed store first (skip module cache when a store is present).
+  if (store && !forceRefresh) {
+    const lookup = store.lookup(configKey, systemClock.nowMs());
+    if (lookup && !lookup.stale) {
+      cachedConfig = JSON.parse(lookup.value) as AnchorQuoteConfig;
+      return cachedConfig;
+    }
+  }
+
   let endpoints;
   let usdc;
   try {
@@ -211,15 +228,20 @@ async function resolveQuoteConfig(fetchImpl: Sep38FetchLike, forceRefresh: boole
   }
   const decimals = configuredDecimals ?? DEFAULT_FIAT_DECIMALS;
 
-  cachedConfig = { quoteServer: endpoints.quoteServer, sellAsset, buyAsset, assetCode: usdc.code, currency, decimals };
-  return cachedConfig;
+  const configValue = { quoteServer: endpoints.quoteServer, sellAsset, buyAsset, assetCode: usdc.code, currency, decimals };
+  cachedConfig = configValue;
+  if (store) {
+    store.store(configKey, JSON.stringify(configValue), 10 * 60_000, 24 * 60_000, systemClock.nowMs());
+  }
+  return configValue;
 }
 
 /** Test-only: clears both the config and price caches so each test starts
  * fresh. */
-export function resetSep38CacheForTests(): void {
+export function resetSep38CacheForTests(store?: AnchorCacheStore): void {
   cachedConfig = undefined;
   priceCache.clear();
+  if (store) store.invalidatePrefix(`sep38:config:`);
 }
 
 /** Renders an integer smallest-unit amount as the plain decimal string
@@ -276,7 +298,7 @@ function readQuoteMaxAge(body: unknown, quotedAtSeconds: number): number {
  */
 export function isQuoteStale(
   quote: Pick<IndicativePrice, "quotedAt" | "maxAgeSeconds">,
-  nowSeconds: number = Math.floor(Date.now() / 1000),
+  nowSeconds: number = systemClock.nowSeconds(),
 ): boolean {
   return nowSeconds >= quote.quotedAt + quote.maxAgeSeconds;
 }
@@ -284,7 +306,7 @@ export function isQuoteStale(
 /** A quote at this moment is never older than its own age. */
 export function quoteIsFresh(
   quote: Pick<IndicativePrice, "quotedAt" | "maxAgeSeconds">,
-  nowSeconds: number = Math.floor(Date.now() / 1000),
+  nowSeconds: number = systemClock.nowSeconds(),
 ): boolean {
   return !isQuoteStale(quote, nowSeconds);
 }
@@ -304,12 +326,15 @@ export interface FetchIndicativePriceOptions {
    * resolution, and the SEP-38 calls themselves) -- defaults to the real
    * network. */
   fetchImpl?: Sep38FetchLike;
-  /** Epoch milliseconds -- defaults to `Date.now()`. A test's own seam for
-   * the cache TTL and the returned `quotedAt`. */
+  /** Injectable wall clock -- defaults to the composition root's clock. */
+  clock?: Clock;
+  /** Legacy epoch-ms callback -- prefer `clock`. */
   now?: () => number;
   /** Bypasses (and, on success, refreshes) both caches -- a test's own
    * concern; the real caller never sets this. */
   forceRefresh?: boolean;
+  /** DB-backed cache store for the resolved quote config. */
+  store?: AnchorCacheStore;
 }
 
 export interface IndicativePrice {
@@ -353,16 +378,21 @@ export async function fetchIndicativePrice(
   options: FetchIndicativePriceOptions = {},
 ): Promise<IndicativePrice> {
   const fetchImpl = options.fetchImpl ?? defaultFetch;
-  const nowMs = options.now ? options.now() : Date.now();
+  const clock = options.now ? clockFromMsFn(options.now) : (options.clock ?? systemClock);
+  const nowMs = clock.nowMs();
   const amountUnits = BigInt(amount);
 
-  const cfg = await resolveQuoteConfig(fetchImpl, options.forceRefresh ?? false);
+  const cfg = await resolveQuoteConfig(fetchImpl, options.forceRefresh ?? false, options.store);
 
   const cacheRoundingUnit = 10n ** BigInt(SMALLEST_UNIT_DECIMALS - cfg.decimals);
   const roundedAmount = (amountUnits / cacheRoundingUnit) * cacheRoundingUnit;
   const cacheKey = `${cfg.sellAsset}|${cfg.buyAsset}|${roundedAmount.toString()}`;
   const cached = options.forceRefresh ? undefined : priceCache.get(cacheKey);
-  if (cached && nowMs - cached.quotedAtMs < Math.min(PRICE_CACHE_TTL_MS, cached.maxAgeSeconds * 1000)) {
+  if (
+    cached &&
+    nowMs >= cached.quotedAtMs &&
+    nowMs - cached.quotedAtMs < Math.min(PRICE_CACHE_TTL_MS, cached.maxAgeSeconds * 1000)
+  ) {
     const quotedAt = Math.floor(cached.quotedAtMs / 1000);
     return {
       amount,
@@ -480,7 +510,7 @@ export async function requestFirmQuote(
   options: RequestFirmQuoteOptions,
 ): Promise<FirmQuote> {
   const fetchImpl = options.fetchImpl ?? defaultFetch;
-  const cfg = await resolveQuoteConfig(fetchImpl, options.forceRefresh ?? false);
+  const cfg = await resolveQuoteConfig(fetchImpl, options.forceRefresh ?? false, options.store);
   const buyAmount = smallestUnitsToDecimalString(BigInt(amount));
   let response: Pick<Response, "ok" | "status" | "json" | "text">;
   try {

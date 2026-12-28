@@ -1,3 +1,4 @@
+import { sessionJwt } from "./helpers.js";
 /**
  * Admin suspension: an approved shop can be suspended with a reason and
  * unsuspended again. A suspended shop is absent from discovery and search
@@ -10,7 +11,7 @@ import "./testConfigEnvAdmin.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
 import type { EscrowAdapter } from "../src/escrow/interface.js";
@@ -26,11 +27,11 @@ const FAKE_USDC_DEPS = {
 };
 
 async function bearer(walletAddress: string): Promise<{ authorization: string; "content-type": string }> {
-  return { authorization: `Bearer ${await issuePactlyJwt(walletAddress)}`, "content-type": "application/json" };
+  return { authorization: `Bearer ${await sessionJwt(walletAddress)}`, "content-type": "application/json" };
 }
 
 async function suspend(
-  app: ReturnType<typeof createApp>,
+  app: ReturnType<typeof createTestApp>,
   headers: Record<string, string>,
   providerId: string,
   reason: string,
@@ -56,7 +57,7 @@ test("a suspended shop is absent from discovery and search, and its open booking
     const bookingId = await seedBooking(result, { providerProfileId, clientWalletAddress: CLIENT_WALLET });
     await replaceFutureSlots(result.db, providerProfileId, [Math.floor(Date.now() / 1000) + 3600]);
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const admin = await bearer(NON_RESOLVER_ADMIN_WALLET);
     const provider = await bearer(PROVIDER_WALLET);
     const client = await bearer(CLIENT_WALLET);
@@ -135,7 +136,7 @@ test("suspending twice keeps the latest reason, and unsuspending restores the li
       isApproved: true,
     });
     await replaceFutureSlots(result.db, providerProfileId, [Math.floor(Date.now() / 1000) + 3600]);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const admin = await bearer(NON_RESOLVER_ADMIN_WALLET);
 
     const first = await suspend(app, admin, providerProfileId, "First reason");
@@ -175,7 +176,7 @@ test("a suspended shop cannot receive a new hold until it is unsuspended", async
     const slotStartsAt = Math.floor(Date.now() / 1000) + 3600;
     await replaceFutureSlots(result.db, providerProfileId, [slotStartsAt]);
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const admin = await bearer(NON_RESOLVER_ADMIN_WALLET);
     assert.equal((await suspend(app, admin, providerProfileId, "Paused while under review")).status, 200);
 
@@ -213,7 +214,7 @@ test("a hold placed before a suspension cannot start a new lock", async () => {
       isApproved: true,
     });
     const bookingId = await seedBooking(result, { providerProfileId, clientWalletAddress: CLIENT_WALLET });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const admin = await bearer(NON_RESOLVER_ADMIN_WALLET);
     assert.equal((await suspend(app, admin, providerProfileId, "Paused while under review")).status, 200);
 
@@ -229,7 +230,7 @@ test("a pending application cannot be suspended -- it can be rejected instead", 
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-pending", "Barbershop");
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const applicant = await bearer("GAPPLICANTWALLETFORSUSPENSIONTESTS");
     const admin = await bearer(NON_RESOLVER_ADMIN_WALLET);
 
@@ -275,7 +276,7 @@ test("only an admin may suspend, and a suspension needs a reason", async () => {
       walletAddress: PROVIDER_WALLET,
       isApproved: true,
     });
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const provider = await bearer(PROVIDER_WALLET);
     const admin = await bearer(NON_RESOLVER_ADMIN_WALLET);
 

@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
+import { cspGuard } from "./csp";
+
 /**
  * The backend's own port, read from the repository-root `.env` the same
  * file `backend/src/config.ts` reads (`BACKEND_PORT`) -- so the dev proxy
@@ -23,13 +25,26 @@ function backendPort(): number {
 }
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), cspGuard()],
   resolve: {
     // passkey-kit (sdk 16 peer) and its generated contract clients must
     // share ONE @stellar/stellar-sdk copy -- two copies make every
     // `instanceof`-based XDR check inside the kit fail ("did not match the
     // provided type"). Dedupe onto this workspace's own 16.x install.
     dedupe: ["@stellar/stellar-sdk"],
+  },
+  build: {
+    // Issue #360: the embeddable widget is its own small entry next to the app.
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        embed: fileURLToPath(new URL("./embed.html", import.meta.url)),
+      },
+    },
+    // Every lazy page becomes its own chunk; keep the size report in the
+    // build output so a growing bundle is visible in CI logs.
+    reportCompressedSize: true,
+    chunkSizeWarningLimit: 500,
   },
   optimizeDeps: {
     include: ["passkey-kit", "passkey-kit/storage"],

@@ -4,11 +4,12 @@
  * correction is refused -- at the service and at the HTTP boundary.
  */
 import "./testConfigEnv.js";
+import { sessionJwt } from "./helpers.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Keypair } from "@stellar/stellar-sdk";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { getBookingById, recordInPersonBalance, updateEscrowContractId, updateEscrowStateSync } from "../src/db/bookings.js";
 import type { EscrowState } from "../src/db/schema.js";
@@ -154,11 +155,11 @@ test("#149: POST /bookings/:id/balance/in-person/correct corrects once, then 409
   const result = openTestDatabase();
   try {
     const { bookingId, providerWalletAddress } = await seed(result);
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const post = async (wallet: string, amount: unknown) =>
       app.request(`/bookings/${bookingId}/balance/in-person/correct`, {
         method: "POST",
-        headers: { authorization: `Bearer ${await issuePactlyJwt(wallet)}`, "content-type": "application/json" },
+        headers: { authorization: `Bearer ${await sessionJwt(wallet)}`, "content-type": "application/json" },
         body: JSON.stringify({ amount }),
       });
 

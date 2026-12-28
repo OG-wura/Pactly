@@ -15,8 +15,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Account, Keypair, Networks, Operation, StrKey, TransactionBuilder } from "@stellar/stellar-sdk";
 
+import { createFakeClock } from "../src/clock.js";
 import {
   BookingEscrowStateError,
+  InvalidSplitResolutionError,
   BookingNotFoundError,
   DisputeWindowClosedError,
   XdrMismatchError,
@@ -31,7 +33,7 @@ import {
 } from "../src/services/booking.js";
 import { getBookingById, updateEscrowContractId, updateEscrowStateSync } from "../src/db/bookings.js";
 import { insertEscrowProcessedEventIfNew } from "../src/db/escrowProcessedEvents.js";
-import { getEscrowDisputeOpening } from "../src/db/escrowDisputeOpenings.js";
+import { getEscrowDisputeOpening, recordEscrowDisputeOpening } from "../src/db/escrowDisputeOpenings.js";
 import type { Db } from "../src/db/client.js";
 import type {
   ApproveEscrowInput,
@@ -464,11 +466,13 @@ test("openDispute: either the client or the provider may open one, each signing 
     assert.equal(await getEscrowDisputeOpening(result.db, seed.bookingId), undefined);
 
     await submitSignedTransaction(result.db, seed.bookingId, xdr, "client", adapter);
-    const opening = await getEscrowDisputeOpening(result.db, seed.bookingId);
-    assert.equal(opening?.openedByWallet, seed.clientWalletAddress);
-    assert.equal(opening?.openedByRole, "client");
-    assert.equal(opening?.reason, "disagreement");
-    assert.equal(opening?.suggestedOutcome, null);
+    // Issue #247: submitting marks the dispute pending. The opening row is
+    // written only once the reconciler sees the chain's `disputed` action.
+    assert.equal(await getEscrowDisputeOpening(result.db, seed.bookingId), undefined);
+    const afterSubmit = await getBookingById(result.db, seed.bookingId);
+    assert.equal(afterSubmit?.pendingDisputeReason, "disagreement");
+    assert.equal(afterSubmit?.pendingDisputeOpenerWallet, seed.clientWalletAddress);
+    assert.equal(afterSubmit?.pendingDisputeOpenerRole, "client");
   } finally {
     closeDatabase(result);
   }
@@ -647,39 +651,72 @@ test("submitSignedTransaction refuses a dispute built in time but submitted afte
 test("openDispute: suggested outcome follows the cancellation policy (who cancels decides)", async () => {
   const result = openTestDatabase();
   try {
-    const now = Math.floor(Date.now() / 1000);
+    const clock = createFakeClock(1_700_000_000_000);
     const adapter: EscrowAdapter = {
       ...unreachableEscrowAdapter(),
       startDispute: async () => ({ unsignedXdr: "x", txHash: `h-${Math.random()}` }),
     };
 
-    const providerCancel = await seedLockedBooking(result, { lifecycleAction: "funded" });
-    const providerCancelResult = await openDispute(result.db, providerCancel.bookingId, providerCancel.providerWalletAddress, "provider-cancel", adapter, now);
+    const providerCancel = await seedLockedBooking(result, {
+      lifecycleAction: "funded",
+      slotStartsAt: clock.nowSeconds() - 3600,
+    });
+    const providerCancelResult = await openDispute(
+      result.db,
+      providerCancel.bookingId,
+      providerCancel.providerWalletAddress,
+      "provider-cancel",
+      adapter,
+      clock.nowSeconds(),
+    );
     assert.equal(providerCancelResult.suggestedOutcome, "refund-client");
 
-    const noShow = await seedLockedBooking(result, { lifecycleAction: "funded", cancelDeadline: now - 3600 });
-    const noShowResult = await openDispute(result.db, noShow.bookingId, noShow.providerWalletAddress, "client-no-show", adapter, now);
+    const noShow = await seedLockedBooking(result, {
+      lifecycleAction: "funded",
+      slotStartsAt: clock.nowSeconds() - 3600,
+      cancelDeadline: clock.nowSeconds() - 3600,
+    });
+    const noShowResult = await openDispute(
+      result.db,
+      noShow.bookingId,
+      noShow.providerWalletAddress,
+      "client-no-show",
+      adapter,
+      clock.nowSeconds(),
+    );
     assert.equal(noShowResult.suggestedOutcome, "pay-provider");
 
-    const clientCancelBeforeDeadline = await seedLockedBooking(result, { lifecycleAction: "funded", cancelDeadline: now + 3600 });
-    const beforeResult = await openDispute(
+    // Advance the fake clock across the exact cancelDeadline boundary.
+    const deadline = clock.nowSeconds() + 3600;
+    const clientCancelAtDeadline = await seedLockedBooking(result, {
+      lifecycleAction: "funded",
+      slotStartsAt: deadline + 24 * 3600,
+      cancelDeadline: deadline,
+    });
+    clock.setSeconds(deadline);
+    const atDeadlineResult = await openDispute(
       result.db,
-      clientCancelBeforeDeadline.bookingId,
-      clientCancelBeforeDeadline.clientWalletAddress,
+      clientCancelAtDeadline.bookingId,
+      clientCancelAtDeadline.clientWalletAddress,
       "client-cancel",
       adapter,
-      now,
+      clock.nowSeconds(),
     );
-    assert.equal(beforeResult.suggestedOutcome, "refund-client", "before the deadline, the client's cancellation refunds in full");
+    assert.equal(atDeadlineResult.suggestedOutcome, "refund-client", "at or before the deadline, the client's cancellation refunds in full");
 
-    const clientCancelAfterDeadline = await seedLockedBooking(result, { lifecycleAction: "funded", cancelDeadline: now - 3600 });
+    const clientCancelAfterDeadline = await seedLockedBooking(result, {
+      lifecycleAction: "funded",
+      slotStartsAt: deadline + 24 * 3600,
+      cancelDeadline: deadline,
+    });
+    clock.advanceSeconds(1);
     const afterResult = await openDispute(
       result.db,
       clientCancelAfterDeadline.bookingId,
       clientCancelAfterDeadline.clientWalletAddress,
       "client-cancel",
       adapter,
-      now,
+      clock.nowSeconds(),
     );
     assert.equal(afterResult.suggestedOutcome, "pay-provider", "after the deadline, the full deposit is suggested for the provider");
   } finally {
@@ -769,6 +806,50 @@ test("resolveBookingDispute stores its own txHash on the booking row (not only e
 // submitSignedTransaction's hash-matching rule extended to every Story 3.6
 // action (complete/approve/release/dispute/resolve), not only deploy/fund.
 // ---------------------------------------------------------------------------
+
+test("resolveBookingDispute: a split names both sides, refuses a sum mismatch, and collapses a zero side (issue #245)", async () => {
+  const result = openTestDatabase();
+  try {
+    const seed = await seedLockedBooking(result, { lifecycleAction: "disputed" });
+    const booking = await getBookingById(result.db, seed.bookingId);
+    const deposit = BigInt(booking!.depositAmount);
+    const clientAmount = (deposit / 3n).toString();
+    const providerAmount = (deposit - deposit / 3n).toString();
+
+    let distributions: Array<{ address: string; amount: string }> = [];
+    const adapter: EscrowAdapter = {
+      ...unreachableEscrowAdapter(),
+      resolveDispute: async (input) => {
+        distributions = [...input.distributions];
+        return { unsignedXdr: "x", txHash: "split-tx-hash" };
+      },
+    };
+
+    // A sum that is one unit off the deposit is refused before the adapter runs.
+    await assert.rejects(
+      resolveBookingDispute(result.db, seed.bookingId, "split", adapter, undefined, {
+        clientAmount,
+        providerAmount: (BigInt(providerAmount) - 1n).toString(),
+      }),
+      InvalidSplitResolutionError,
+    );
+
+    const resolved = await resolveBookingDispute(result.db, seed.bookingId, "split", adapter, undefined, { clientAmount, providerAmount });
+    assert.equal(resolved.outcome, "split");
+    assert.equal(resolved.clientAmount, clientAmount);
+    assert.equal(resolved.providerAmount, providerAmount);
+    assert.equal(distributions.length, 2);
+    assert.equal(distributions[0]?.address, seed.clientWalletAddress);
+    assert.equal(distributions[1]?.address, seed.providerWalletAddress);
+
+    // A second call returns the stored decision rather than rebuilding it.
+    const again = await resolveBookingDispute(result.db, seed.bookingId, "split", adapter, undefined, { clientAmount, providerAmount });
+    assert.equal(again.txHash, "split-tx-hash");
+    assert.equal(again.clientAmount, clientAmount);
+  } finally {
+    closeDatabase(result);
+  }
+});
 
 test("submitSignedTransaction relays a signed envelope matching any Story 3.6 action's stored txHash, for the role that action belongs to", async () => {
   const result = openTestDatabase();
@@ -895,7 +976,8 @@ test("listOpenDisputes returns only bookings whose current lifecycle action is s
     // The reconciler's own later chain confirmation that the dispute
     // actually landed -- neither `openDispute` nor `submitSignedTransaction`
     // ever records the lifecycle action itself (that is always
-    // chain-derived).
+    // chain-derived). The confirmed opening is written by the reconciler
+    // when it sees that action (issue #247); seed it here the same way.
     await insertEscrowProcessedEventIfNew(result.db, {
       bookingId: openOne.bookingId,
       contractId: openOne.contractId,
@@ -904,6 +986,19 @@ test("listOpenDisputes returns only bookings whose current lifecycle action is s
       ledgerSeq: "2",
       isAnomaly: false,
       processedAt: Date.now(),
+    });
+    await recordEscrowDisputeOpening(result.db, {
+      bookingId: openOne.bookingId,
+      contractId: openOne.contractId,
+      openedByWallet: openOne.providerWalletAddress,
+      openedByRole: "provider",
+      reason: "client-no-show",
+      suggestedOutcome: "pay-provider",
+      txHash: openOneTx.hash,
+      openedAt: Math.floor(Date.now() / 1000),
+      note: "Client never showed up",
+      evidenceHash: "a".repeat(64),
+      confirmedAt: Math.floor(Date.now() / 1000),
     });
 
     // A booking that was disputed and then resolved must not appear in the
