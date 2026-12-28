@@ -10,7 +10,7 @@ A 14:00 consult at a hair clinic in Istanbul is a real hour. If the client does 
 
 Pactly is the booking marketplace for that appointment. You find the clinic, you pick the slot, you lock a deposit. The deposit is not sitting in Pactly and it is not sitting in the shop. [Trustless Work](https://www.trustlesswork.com/) deploys a single-release escrow on Stellar for that exact booking: the client funds and later approves, the shop is the receiver, Pactly is only the resolver if they open a dispute. The shop cannot pull early. We cannot siphon it. It moves when the appointment is marked complete and the client says yes, or it comes back if they cancel inside the window. Every booking links the contract on Stellar Expert and Trustless Work's own Escrow Viewer, so the proof is not a screenshot we made.
 
-The person doing this is not installing Freighter. They tap Continue with passkey. Face ID, through Stellar's [Passkey Kit](https://github.com/stellar/passkey-kit), creates a smart wallet and signs. No seed phrase, no wallet app. Every price on screen is in Turkish lira and the deposit is paid by a TRY bank transfer through the anchor (SEP-6); the USDC that actually sits in escrow is an implementation detail the client never sees.
+The person doing this is not installing Freighter. They tap Continue with passkey. Face ID, through Stellar's [Passkey Kit](https://github.com/stellar/passkey-kit), creates a smart wallet and signs. No seed phrase, no wallet app. Every price on screen is in Turkish lira and the deposit is paid by a TRY bank transfer through the anchor (SEP-6, with the interactive SEP-24 flow as a second rail); the USDC that actually sits in escrow is an implementation detail the client never sees.
 
 **Live:** [pactly-phi.vercel.app](https://pactly-phi.vercel.app) · **Code:** [github.com/CemAyyildiz/Pactly](https://github.com/CemAyyildiz/Pactly)  
 Genesis Track · Stellar testnet · USDC · Trustless Work · `tr-mock-anchor.fly.dev`
@@ -72,7 +72,7 @@ Everything below the escrow layer — discovery, provider profiles, the booking 
 
 **What we found, live, on 2026-09-20:** the installed `@trustless-work/escrow-js@1.0.0-beta.1` package hardcodes both its `development` and `mainNet` base URLs to `https://beta.api.trustlesswork.com` — `https://dev.api.trustlesswork.com`, which Trustless Work's own docs separately describe as a testnet host, doesn't exist in this package at all. A direct `deploy()` call against `dev.api.trustlesswork.com` returned a bare `404`; the same call against `beta.api.trustlesswork.com` reached the real route and returned a structured `401 AUTH_INVALID_CREDENTIAL` — i.e. the right door, wrong key. `TRUSTLESS_WORK_API_URL` is now set to `beta.api.trustlesswork.com` (`.env` and `.env.example`). What's left is reissuing or re-verifying the operator API key from [dapp.trustlesswork.com](https://dapp.trustlesswork.com) against that host, then re-running this same check.
 
-Nothing about this affects the parts of the demo that don't need a real key: discovery, provider profiles, and holding a slot all work today with zero configuration (see [What's built](#whats-built)).
+Nothing about this affects the parts of the demo that don't need a real key: discovery, provider profiles, and holding a slot all work today with zero configuration (see [What's built](#whats-built)). The steps after that can be developed against a local fake with [`npm run dev:fake`](#without-a-trustless-work-key); that says nothing about whether the real service accepts them.
 
 ## Demo scenario
 
@@ -96,7 +96,7 @@ The hero story: **Aisha**, a client abroad, locks a meaningful deposit for an in
 echo "ESCROW_CONTRACT_ID=CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" >> .env
 ```
 
-A real, funded Trustless Work operator key is needed for the deposit lock/fund/complete/approve/release/dispute/resolve steps to actually work — see [Trustless Work variables](#trustless-work-variables) below and [Live status](#live-status) above. Without one, discovery, provider profiles and holding a slot still work; every escrow action after that refuses up front with `503 ESCROW_UNAVAILABLE`.
+A real, funded Trustless Work operator key is needed for the deposit lock/fund/complete/approve/release/dispute/resolve steps to actually work — see [Trustless Work variables](#trustless-work-variables) below and [Live status](#live-status) above. Without one, discovery, provider profiles and holding a slot still work; every escrow action after that refuses up front with `503 ESCROW_UNAVAILABLE`. To work on those screens with no key, use [`npm run dev:fake`](#without-a-trustless-work-key).
 
 ### Install and run
 
@@ -110,7 +110,48 @@ npm run dev                 # backend + frontend together
 - Backend: <http://localhost:3001/health> returns `{"status":"ok"}`.
 - Frontend: <http://localhost:5173> shows the landing page; <http://localhost:5173/discover> shows the Discover page with the seeded providers.
 
+#### Browser access and content security policy
+
+`PACTLY_ALLOWED_ORIGINS` lists the other sites that may call the API from a browser, as exact origins separated by commas (`https://app.example`). It defaults to `PACTLY_RP_ORIGIN`. An origin that is not listed gets no CORS headers. The app itself, preview deployments included, calls `/api` on its own origin and needs no entry. The local dev origins are allowed only while `PACTLY_RP_ID` is `localhost`.
+
+The page's policy is in `vercel.json`, and its hosts come from `frontend/src/wallet/endpoints.ts`. `npm run -w frontend build` fails if the two differ, or if the built page has an inline script the policy does not list, and prints the policy to use. If the build environment sets another `ANCHOR_HOME_DOMAIN`, the policy must name that host.
+
 The backend reads every variable once in `backend/src/config.ts` and exits, naming the variable, if one is missing from `.env`.
+
+#### Audit log
+
+Every step that moves money and every admin action is stored in `audit_log`, an append-only table in which each entry carries the hash of the one before it. To check it:
+
+```bash
+npm run -w backend audit:verify                                # the configured database
+npm run -w backend audit:verify -- --db backup.db              # any other file; opened read-only
+npm run -w backend audit:verify -- --expect <seq>:<hash>       # also detects a log that was cut short
+```
+
+The command exits with 1 and names the first broken entry. A log that lost its newest entries, for example after restoring a backup, still looks intact on its own. Note down `GET /admin/audit/head` somewhere outside the database from time to time and pass it as `--expect`.
+
+#### End-to-end tests of the escrow contract
+
+```bash
+npm run e2e                 # needs Docker or Podman running, and Rust
+```
+
+This builds `contracts/escrow/`, deploys it with a test token to a throwaway Stellar network in a container, and runs the tests in `backend/e2e/` against it. It never touches testnet and needs no `.env`. Without a running container runtime it prints that it was skipped and exits successfully. The first run downloads the network image.
+
+#### Without a Trustless Work key
+
+```bash
+npm run dev:fake            # same as `npm run dev`, with a local fake in place of Trustless Work
+```
+
+This starts an in-memory stand-in for the Trustless Work API next to the backend and points the escrow adapter and the reconciler at it, whatever the `TRUSTLESS_WORK_*` variables in `.env` say. Lock, fund, complete, approve, release, dispute and resolve then work without a key. No escrow is created and no money moves.
+
+- **Still real:** the anchor deposit and the USDC trustline check that come before a lock. Both need `ANCHOR_HOME_DOMAIN` to be reachable.
+- **Resolving a dispute** needs your own wallet in both `PACTLY_ADMIN_WALLETS` and `TRUSTLESS_WORK_PLATFORM_ADDRESS`. Set them before the lock, because an escrow keeps the resolver it was created with.
+- **Stopping it forgets every escrow.** Bookings locked before a restart stay in the database but can't move any further, so run `npm run demo:reset` afterwards.
+- **Test network only:** it refuses to start with any other network passphrase.
+
+What the fake assumes about the real service is listed in [`ASSUMPTIONS.md`](backend/test/fakeTrustlessWork/ASSUMPTIONS.md).
 
 #### `npm run demo:reset`
 
@@ -140,11 +181,23 @@ This is what it prints on a fresh clone, right after `cp .env.example .env` (eve
   PACTLY_ADMIN_WALLETS = (not set)
   TRUSTLESS_WORK_PLATFORM_ADDRESS = (not set)
 [demo:reset] Trustless Work variables are incomplete -- discovery, profiles and holding a slot still work; locking, funding, completing, releasing and resolving a deposit will 503 ESCROW_UNAVAILABLE until TRUSTLESS_WORK_API_URL, TRUSTLESS_WORK_API_KEY and TRUSTLESS_WORK_PLATFORM_ADDRESS are all set (see .env.example).
-[demo:reset] if `npm run dev` is already running, restart the backend so it picks up the fresh database.
 [demo:reset] ready
 ```
 
-**If `npm run dev` is already running when you reset, restart the backend afterward.** It still has the old (now-deleted) database file open and keeps reading/writing it, so the freshly seeded data never shows up until it reopens the new one — the command's own last line says so.
+**Stop `npm run dev` before you reset.** A running backend keeps the database file open, so deleting it underneath would leave the backend serving the old data. While the backend is running, the reset refuses, names the backend's pid and changes nothing.
+
+#### Database upkeep
+
+The backend runs SQLite in write-ahead-log mode with a busy timeout, so the runner's background writes and request writes queue for each other instead of failing. It checks the file's integrity at startup and every `PACTLY_INTEGRITY_CHECK_INTERVAL_MINUTES` (default 6 h); if the file is damaged it stops with a message naming the restore command. Set `PACTLY_BACKUP_DIR` to have it write a consistent online backup every `PACTLY_BACKUP_INTERVAL_MINUTES` (default 60), keeping the newest `PACTLY_BACKUP_KEEP` (default 24).
+
+```bash
+npm run -w backend db:backup                     # one backup now, safe while the backend is running
+npm run -w backend db:backup -- ./my-copy.sqlite # ...or to a file you name
+npm run -w backend db:check                      # full integrity check of the live database
+npm run -w backend db:restore -- <backup file>   # stop the backend first
+```
+
+`db:restore` first checks the backup's integrity, and refuses a backup written by a newer version. A backup from an older version is migrated forward. The database it replaces is kept beside it as `<name>.before-restore-<time>`.
 
 Running it again is safe: the same categories, providers and slots come back, never duplicated. Set `SEED_PROVIDER_WALLET=G...` and `SEED_ADMIN_WALLET=G...` in `.env` first (see [Wallets and roles](#wallets-and-roles)) so the printed report tells you whether your own provider/admin wallets are actually wired up before you rehearse.
 
@@ -181,13 +234,13 @@ Seven steps a presenter can run through in about five minutes. Reset first (`npm
 
 1. **Discover** (no wallet) — open <http://localhost:5173> (the landing page) and tap **Explore providers**, or go straight to <http://localhost:5173/discover>. Browse categories (therapy, education, consulting, fitness and beauty); each provider card shows the deposit pill (amount + free-cancellation window) and its next open slots.
 2. **Provider profile** (no wallet) — open Marmara Hair Clinic's profile (`/providers/demo-marmara-hair-clinic`), the hero scenario. Pick a slot.
-3. **Hold → pay by bank transfer → Lock with Pactly** (**client passkey**) — on the booking screen (`/book/:providerId?slot=...`), review the summary in lira, then **Sign in and hold this slot** (Face ID / fingerprint). The first sign-in deploys a [Passkey Kit](https://github.com/stellar/passkey-kit) smart wallet (~20 s). **Pay the deposit by bank transfer** opens a SEP-6 deposit against the hackathon sandbox (`tr-mock-anchor.fly.dev`); once the transfer is received, **Lock with Pactly** deploys and funds the escrow. Every prompt is a passkey assertion, not Freighter.
+3. **Hold → pay by bank transfer → Lock with Pactly** (**client passkey**) — on the booking screen (`/book/:providerId?slot=...`), review the summary in lira, then **Sign in and hold this slot** (Face ID / fingerprint). The first sign-in deploys a [Passkey Kit](https://github.com/stellar/passkey-kit) smart wallet (~20 s). **Pay the deposit by bank transfer** opens a SEP-6 deposit against the hackathon sandbox (`tr-mock-anchor.fly.dev`), or a SEP-24 interactive deposit when the anchor only advertises the interactive server; once the transfer is received, **Lock with Pactly** deploys and funds the escrow. Every prompt is a passkey assertion, not Freighter.
 4. **My bookings** (**client wallet**) — <http://localhost:5173/me/bookings> shows the booking's escrow state (Funded) and balance state (unpaid) as two separate lines, plus the free-cancellation countdown.
 5. **Pay the balance** (**client wallet**) — still on `/me/bookings`, tap **Pay balance**. This signs a plain Stellar USDC payment straight to the provider (not an escrow action), independent of the deposit; the balance line moves to "paid through Pactly". As the provider at `/panel/bookings`, **Mark paid in person** is the alternative when a client pays in cash instead.
 6. **Complete → approve → release** (**provider wallet**, then **client wallet**, then **provider wallet**) — sign in as the provider at `/panel/bookings` and tap **Mark appointment complete**; sign in as the client at `/me/bookings` and tap **Approve**; back as the provider, tap **Release deposit**. Both sides read **Released** once the reconciler confirms it.
 7. **Resolution (optional branch)** (**either wallet**, then **Pactly's resolver wallet**) — before releasing, either side can tap **Open a dispute** on their own booking row; the screen states the booking-policy outcome in words first. Sign in with the wallet that is both listed in `PACTLY_ADMIN_WALLETS` and equal to `TRUSTLESS_WORK_PLATFORM_ADDRESS`, open `/admin/resolutions`, and resolve it. Both sides then read **Resolved**.
 
-The client never needs a wallet before step 3; the whole flow avoids implementation vocabulary (Soroban, trustline, SEP-6, milestone, hash and smart contract never appear on screen).
+The client never needs a wallet before step 3; the whole flow avoids implementation vocabulary (Soroban, trustline, SEP-6, SEP-24, milestone, hash and smart contract never appear on screen).
 
 ## Technical documentation
 
@@ -242,7 +295,7 @@ graph TD
 | Booking service | `backend/src/services/booking.ts` | Slot hold, persist predicted `contractId`, keep `escrow_state` and `balance_state` apart. |
 | Trustless Work adapter | `backend/src/escrow/trustless-work/` | Build unsigned XDR only. Role map: client = funder + approver, shop = receiver + release signer, Pactly = platform + dispute resolver. |
 | Reconciler | `backend/src/escrow/trustless-work/reconciler.ts` | Poll only contract ids we persisted. Derive funded / approved / disputed / released / resolved from TW's read model. |
-| Anchor client | `backend/src/anchor/` | `stellar.toml`, SEP-10, SEP-12, SEP-6 deposit, SEP-38 quote. USDC issuer comes from the toml, not a hardcoded constant. |
+| Anchor client | `backend/src/anchor/` | `stellar.toml`, SEP-10, SEP-12, SEP-6 deposit, SEP-24 interactive deposit, SEP-38 quote. USDC issuer comes from the toml, not a hardcoded constant. |
 | Balance payment | `backend/src/payments/stellar.ts` | Plain USDC payment shop-ward, separate from escrow, submitted on Soroban RPC. |
 | SQLite | `backend/src/db/` | Marketplace rows. Never invents escrow money state. |
 
@@ -252,11 +305,11 @@ graph TD
 |---|---|---|
 | [Passkey Kit](https://github.com/stellar/passkey-kit) | WebAuthn smart wallet on Soroban | Identity and every escrow signature. WASM `97ce0478…764e`. No Freighter. |
 | [Trustless Work](https://www.trustlesswork.com/) Core v2 | Soroban single-release escrow, `@trustless-work/escrow-js` | The deposit. One contract per booking, deployed at lock. |
-| Anchor `tr-mock-anchor.fly.dev` | SEP-1, SEP-10, SEP-12, SEP-6, SEP-38 | TRY in, USDC out, then the same Trustless Work lock. SEP-38 also feeds `GET /rate`, the TRY-per-USDC price every screen converts with. |
+| Anchor `tr-mock-anchor.fly.dev` | SEP-1, SEP-10, SEP-12, SEP-6, SEP-24, SEP-38 | TRY in, USDC out, then the same Trustless Work lock. SEP-38 also feeds `GET /rate`, the TRY-per-USDC price every screen converts with. |
 | Circle testnet USDC | Stellar Asset Contract | Escrow token. Issuer `GBBD47IF…FLA5`, SAC `CBIELTK6…DAMA`. |
 | Soroban RPC | `https://soroban-testnet.stellar.org` | Passkey submit / fee-bump, and the independent balance payment. |
 
-SEP-6 is the local-currency rail. SEP-10/12/38 exist to open that deposit honestly (auth, KYC auto-approve on the sandbox, a quote so TRY 2 dp and USDC 7 dp do not collide). We do not pretend SEP-24/31 are in the product.
+SEP-6 and SEP-24 are the local-currency rails. The backend chooses from what the anchor advertises (`TRANSFER_SERVER` and `TRANSFER_SERVER_SEP0024` in `stellar.toml`, plus the interactive `/info` document), preferring SEP-6 when both exist; `ANCHOR_DEPOSIT_RAIL=sep6|sep24` overrides that choice. SEP-24 opens the anchor-hosted page in a popup whose origin is checked against `ANCHOR_HOME_DOMAIN`, with status polling as the fallback. SEP-10/12/38 exist to open that deposit honestly (auth, KYC auto-approve on the sandbox, a quote so TRY 2 dp and USDC 7 dp do not collide). We do not pretend SEP-31 is in the product.
 
 ### Key design decisions and trade-offs
 
@@ -274,7 +327,11 @@ SEP-6 is the local-currency rail. SEP-10/12/38 exist to open that deposit honest
 
 **Applying creates the profile, unapproved.** "List your shop" writes an application *and* an unapproved profile at once, so the applicant's panel opens immediately (with a pending banner) and slots can be set before approval; the marketplace and search already filter on `is_approved`, so nothing leaks. Approval flips one bit. Cost: rejected profiles stay in the table (unlisted) rather than being deleted.
 
-**A stateless deployment on purpose.** The live app runs the whole backend as one Vercel function with SQLite on `/tmp`: a cold start reseeds the demo listings and forgets bookings. That is fine for a judged demo and costs nothing; a persistent database is the first thing to change for real users.
+**One SQLite file in Vercel Blob.** The live app runs the whole backend as one Vercel function (`api/index.ts`). Its state is a single SQLite file stored in Vercel Blob (`pactly/state.sqlite`); only the first deployment seeds the demo listings, and bookings survive cold starts. Each request downloads the file into its own `/tmp` copy, runs, and uploads the copy back only if the request actually changed it, so a read-only request never uploads. The upload is conditional on the file's ETag still matching the downloaded one (`api/storage.ts`), so two overlapping requests cannot overwrite each other:
+- a request that only touched the database is replayed against the newer file;
+- a request that had already called an external service (a submitted transaction, an anchor deposit) is never run twice. Its row changes are recorded next to the database (`pactly/state.sqlite.outcomes/`) and merged into the newer file, and a real conflict is reported to the client as `409 STATE_CONFLICT`.
+
+The client's response is held back until the upload succeeds. A short lease (`pactly/state.sqlite.lease`) makes writing requests take turns, but it is best-effort and never blocks a request for long. A downloaded file that is truncated or not a database is refused with `503`, and nothing is uploaded over it. Cost: every request transfers the whole file, and writes are serialised through one object. That is fine at demo scale; a hosted database is the first thing to change for real users.
 
 ### Technical challenges and how we solved them
 
@@ -301,7 +358,33 @@ SEP-6 is the local-currency rail. SEP-10/12/38 exist to open that deposit honest
 | A booking carries two independent states: `escrow_state` (chain) and `balance_state` (backend) | The deposit and the balance never overwrite each other |
 | The backend only ever builds unsigned XDR; it never holds a signing key for a client or provider | A compromised backend cannot move a client's or provider's funds |
 
-The long-form AD log is [`ARCHITECTURE-SPINE.md`](_bmad-output/planning-artifacts/architecture/architecture-Pactly-2026-09-16/ARCHITECTURE-SPINE.md). Escrow-runtime pages there predate the Trustless Work pivot; the diagram and tables above are the runtime.
+The long-form AD log is [`ARCHITECTURE-SPINE.md`](docs/bmad-output/planning-artifacts/architecture/architecture-Pactly-2026-09-16/ARCHITECTURE-SPINE.md). Escrow-runtime pages there predate the Trustless Work pivot; the diagram and tables above are the runtime.
+
+### Frontend tests: components, flows and the DOM harness
+
+`npm run -w frontend test` runs the unit tests, the i18n catalogue tests and the DOM component/flow tests. The DOM tests run with Node's test runner plus `jsdom` and React Testing Library; no browser is required. `npm test` at the repo root calls the same frontend tests after the contract tests.
+
+- `frontend/test/harness/register-dom.ts` installs `window`, `document`, `sessionStorage`, `navigator` and the other browser globals. It is preloaded by the test script (`--import ./test/harness/register-dom.ts`).
+- `frontend/test/harness/fakeApi.ts` replaces `fetch` at the network boundary. Register a route with `api.on("GET", "/bookings/:id", () => ({ body: fixture }))`; it records every request for assertions. Routes can return a status, headers (including `Retry-After`), a delay or a network error.
+- `frontend/test/harness/fixtures.ts` builds typed fixtures from `src/api/types.ts` (`makeProviderProfile`, `makeBookingView`, `makeAdminDispute`, ...).
+- `frontend/test/harness/fakeWallet.ts` swaps the passkey kit for a fake that can succeed, be cancelled or fail on each call (`createFakeWallet({ signXdr: "cancel" })`). The production seam is `setWalletAdapterForTests` in `src/wallet/index.ts`.
+- `frontend/test/harness/render.tsx` renders a page with the router, query client, language and announcer already wrapped (`renderWithProviders(<BookingPage />, { route, path, session, locale })`). Call `cleanupTestClients()` in `afterEach` so query timers do not keep the process alive.
+- `frontend/test/harness/timers.ts` provides controlled timers (`enableFakeTimers`, `advanceTimers`, `disableFakeTimers`) for countdown tests.
+- `frontend/test/harness/a11y.ts` contains the small accessibility audit used by the page tests (`auditAccessibility(container)`, `formatViolations`).
+
+A flow test looks like this:
+
+```tsx
+const api = setupApi() // api.on(...) routes
+const wallet = createFakeWallet({ signXdr: "ok" })
+renderWithProviders(<BookingPage />, { route: `/book/p1?slot=${FUTURE_SLOT}`, path: "/book/:providerId", session: TEST_SESSION })
+await screen.findByText(/Step 1 · Slot held/)
+fireEvent.click(await screen.findByRole("button", { name: "Get bank details" }))
+// assert the requests, focus and the text in the announcer's polite/assertive region
+assert.equal(document.querySelector('[data-announcer="polite"]')?.textContent, "Slot held. Next step, pay the deposit by bank transfer.")
+```
+
+The existing DOM suites are `frontend/test/dom/components.test.tsx` (lock button, state labels, deposit pill, countdown, language switch), `frontend/test/dom/flows.test.tsx` (hold and lock, cancelled passkey, expired hold, open and withdraw a dispute, provider release, admin resolve) and `frontend/test/dom/pages-a11y.test.tsx` (accessibility audit for the booking, my-bookings, panel bookings, apply and admin resolutions pages, plus the filter sheet focus trap). Request-layer behaviour (timeouts, aborts, failure classes, retries, `Retry-After`, idempotency keys, duplicate POST collapsing, the offline GET queue) is covered in `frontend/test/api-client.test.ts`. The bilingual catalogue tests are in `frontend/src/i18n/i18n.test.ts`, and `frontend/src/i18n/bare-literals.test.ts` guards the migrated components against new hard-coded copy.
 
 ### The pre-pivot Soroban contract
 
@@ -318,7 +401,7 @@ scripts/            # testnet account/trustline funding (npm run setup:testnet)
 
 ## What's built
 
-Built against [`sprint-status.yaml`](_bmad-output/implementation-artifacts/sprint-status.yaml) and each story's own spec frontmatter — a row is "Built" only when both agree and the actual code (routes, services, frontend screens) backs them up.
+Built against [`sprint-status.yaml`](docs/bmad-output/implementation-artifacts/sprint-status.yaml) and each story's own spec frontmatter — a row is "Built" only when both agree and the actual code (routes, services, frontend screens) backs them up.
 
 | Capability | Status | Notes |
 |---|---|---|
@@ -329,7 +412,7 @@ Built against [`sprint-status.yaml`](_bmad-output/implementation-artifacts/sprin
 | Two-sided status panel, countdown, explorer link (Story 3.5) | **Built** | `escrow_state`/`balance_state` always shown separately; every proof point also links Trustless Work's own [Escrow Viewer](https://viewer.trustlesswork.com/) |
 | Complete → approve → release, dispute → resolve (Story 3.6) | **Built** | `backend/src/app.ts`'s `/bookings/:id/{complete,approve,release,dispute}` and `/admin/bookings/:id/resolve`, wired to `frontend/src/components/BookingActions.tsx` |
 | Paying the balance before the session (Story 3.7) | **Built** | The client pays the balance in USDC directly to the provider (`POST /bookings/:id/balance/pay`+`/submit`, a plain Stellar payment independent of the escrow — `backend/src/payments/stellar.ts`); the provider can mark it paid in person (`/bookings/:id/balance/mark-cash`); both panels show unpaid / paid through Pactly / paid in person |
-| Local-currency pay-in / cash-out via SEP-6 (Stories 2.2–2.4) | **Pay-in built; cash-out not built** | A client on the booking screen can pay the deposit in TRY via the hackathon sandbox (`tr-mock-anchor.fly.dev`): SEP-10 in their wallet, SEP-12 (auto-approved), SEP-6 deposit, then Lock with Pactly once the USDC lands. Provider cash-out (Story 2.3) is not built yet. |
+| Local-currency pay-in / cash-out via SEP-6 / SEP-24 (Stories 2.2–2.4) | **Pay-in built; cash-out not built** | A client on the booking screen can pay the deposit in TRY via the hackathon sandbox (`tr-mock-anchor.fly.dev`): SEP-10 in their wallet, SEP-12 (auto-approved), SEP-6 deposit or the SEP-24 interactive page, then Lock with Pactly once the USDC lands. Provider cash-out (Story 2.3) is not built yet. |
 | Trustless Work live compatibility, real operator key (Story 1.8) | **In progress** | The adapter and reconciler are built and unit-tested against a fake Trustless Work server; the API host is now verified reachable (see [Live status](#live-status)), but no lock, release or resolve has yet run against a real, accepted operator key on testnet |
 | Provider application + admin approval queue (Stories 4.1–4.2) | **Built** | "List your shop" (`/providers/apply`) collects the shop, session, TRY price, deposit rate and cancellation window; the applicant's panel opens at once with a pending banner; admins approve or reject with a reason at `/admin/applications` (`backend/src/services/providerApplications.ts`, 4 HTTP tests) |
 | Reviews, verified-session counter (Epic 4) | **Not built** | Vision-scoped, not started |
@@ -345,7 +428,88 @@ Ordered on purpose — cash-out first, then that item:
 
 Do not auto-yield every lock. A 6-hour barber hold is not worth the risk; a 72-hour clinic deposit is the case that earns it.
 
+## Data retention, field encryption, and the waitlist
+
+### Retention and purge (issue #266)
+
+A purge job runs every six hours in the backend runner (and on demand with
+`npm run -w backend purge -- [--dry-run] [--batch-size N]`). It deletes, in
+bounded batches:
+
+- **Expired auth rows** — used challenge nonces, WebAuthn challenges and
+  cached anchor JWTs — once past expiry plus a safety margin
+  (`PACTLY_PURGE_SAFETY_MARGIN_HOURS`, default 24). A challenge nonce is
+  never removed while its challenge could still be accepted, whatever the
+  margin is set to, so replay protection is unaffected.
+- **Booking personal data**, per field, a set number of days after the
+  booking reaches a final state (released/refunded, declined, hold
+  released or lapsed):
+
+  | Field | Default | Override |
+  | --- | --- | --- |
+  | Client email | 90 days | `PACTLY_RETENTION_CLIENT_EMAIL_DAYS` |
+  | Private note | 90 days | `PACTLY_RETENTION_BOOKING_NOTE_DAYS` |
+  | Late note | 30 days | `PACTLY_RETENTION_LATE_NOTE_DAYS` |
+  | Intake answers (blanked; questions kept) | 90 days | `PACTLY_RETENTION_INTAKE_ANSWERS_DAYS` |
+  | Anchor bank-detail snapshot | 30 days | `PACTLY_RETENTION_BANK_DETAILS_DAYS` |
+
+  Bookings in dispute, or with an unresolved anomaly, are exempt until
+  they close. Bookings themselves are never deleted, and a provider CSV
+  export after clearance simply has no personal data left to show (it never
+  included email or intake answers). Each run writes a `purge_summaries`
+  row per table (rows affected and cutoff, never values); `--dry-run`
+  reports the same numbers and writes nothing. A client can also erase
+  their own booking's personal data at any time with
+  `DELETE /bookings/:id/personal-data` (refused while in dispute), which
+  shares the same clearing implementation as the scheduled retention.
+
+### Field encryption at rest (issue #267)
+
+Anchor JWTs, bank-detail snapshots, client emails, private notes and late
+notes are stored AES-256-GCM-encrypted (`enc:v1:k<version>:...`, random IV
+per value, column name bound as authenticated data) under a key separate
+from the custodial account-key encryption. Configure it with
+`FIELD_ENCRYPTION_KEYS="1:<material>,2:<material>"` (or the single-key
+`FIELD_ENCRYPTION_KEY`; material is 64 hex characters, base64 for 32
+bytes, or a passphrase of at least 32 characters). Outside local
+development (Vercel or `NODE_ENV=production`) a missing key logs a loud
+startup warning and field encryption runs disabled (plaintext
+passthrough, as before) so existing deployments keep starting; a
+malformed key is still refused. Local dev and tests derive a dev-only
+key instead. Client
+emails also carry a keyed-hash column so equality lookup never compares
+plain text.
+
+Existing plain values keep reading during migration. Convert them, check
+for plain values left, and rotate keys with:
+
+```bash
+npm run -w backend field-crypto -- check     # plain values left, per column
+npm run -w backend field-crypto -- migrate   # encrypt plain values, resumable batches
+npm run -w backend field-crypto -- rotate    # re-encrypt under the current key version
+```
+
+For rotation, add the new key as the highest version, run `rotate`, then
+remove the old key. `FIELD_ENCRYPTION_CURRENT_VERSION` can name the write
+version explicitly instead of using the highest.
+
+### Hold expiry and waitlist offers (issue #265)
+
+The hold-expiry tick now records each lapsed hold's release
+(`hold_release_reason = 'expiry'`, exactly once), except a hold with a
+submitted but unconfirmed deploy/fund transaction, which stays spoken for
+until its outcome is known. When a slot is freed by expiry, cancellation,
+decline, a refund, or a reopened date, waiting clients for that shop and
+date are matched in join order: the first eligible client gets an in-app
+event (`GET /me/events`) and a 15-minute first claim before the slot
+returns to general sale; an unclaimed offer passes to the next waiter.
+Clients join/list/leave via `POST|GET|DELETE /providers/:id/waitlist`
+(booking rate limit), see their entries at `GET /me/waitlist`, and shops
+see the waitlist per date at `GET /me/provider/waitlist?date=YYYY-MM-DD`.
+
 ## Other commands
+
+If a booking, partner, worker, or database needs operator attention, start with the [operator runbooks](docs/runbooks/README.md).
 
 ```bash
 npm run -w backend seed:demo   # same seed data as demo:reset, without deleting the database first
@@ -354,8 +518,16 @@ npm test                       # contract tests, then any workspace tests
 npm run -w backend typecheck   # backend type-check only
 npm run contracts:test         # cargo test in contracts/escrow (the pre-pivot contract)
 npm run contracts:build        # release wasm build of the pre-pivot contract
+npm run contracts:fmt          # cargo fmt --check for contracts/escrow
+npm run contracts:clippy       # cargo clippy --all-targets -- -D warnings for contracts/escrow
+npm run contracts:gate         # build release wasm twice, check digest + size budget, write build report
+npm run contracts:quality      # fmt, clippy and the wasm gate in order
 npm run --silent setup:testnet # fund demo accounts/trustlines -- see scripts/README.md
 ```
+
+See [`contracts/escrow/README.md`](contracts/escrow/README.md) for the exact
+contract check commands, the wasm size budget, and how to regenerate the golden
+encoding fixtures.
 
 ## Stack
 
@@ -370,7 +542,7 @@ npm run --silent setup:testnet # fund demo accounts/trustlines -- see scripts/RE
 
 ## Hackathon requirements
 
-Pactly is submitted to the **Genesis Track**. Mapped against the organizers' own bar (full text: [`pro-hackathon-2026-handbook.md`](_bmad-output/planning-artifacts/pro-hackathon-2026-handbook.md)):
+Pactly is submitted to the **Genesis Track**. Mapped against the organizers' own bar (full text: [`pro-hackathon-2026-handbook.md`](docs/bmad-output/planning-artifacts/pro-hackathon-2026-handbook.md)):
 
 | Requirement | Where it's satisfied |
 |---|---|
@@ -387,12 +559,12 @@ Pactly is submitted to the **Genesis Track**. Mapped against the organizers' own
 
 | Document | Contents |
 |---|---|
-| [`prd.md`](_bmad-output/planning-artifacts/prd.md) | Product requirements (v1.2), epics and stories |
-| [`ARCHITECTURE-SPINE.md`](_bmad-output/planning-artifacts/architecture/architecture-Pactly-2026-09-16/ARCHITECTURE-SPINE.md) | Architecture decisions (AD-1…AD-14), consistency conventions |
-| [`DESIGN.md`](_bmad-output/planning-artifacts/ux-designs/ux-Pactly-2026-09-15/DESIGN.md) | Visual system spec — the "Editorial Warmth" direction the app ships with (warm paper, Newsreader + Instrument Sans, Pactly blue and escrow black as the trust colours, Phosphor icons; see the screenshot at the top of this README) |
-| [`EXPERIENCE.md`](_bmad-output/planning-artifacts/ux-designs/ux-Pactly-2026-09-15/EXPERIENCE.md) | Information architecture, states, copy rules, flows |
-| [`sprint-status.yaml`](_bmad-output/implementation-artifacts/sprint-status.yaml) | Per-story tracking status |
-| [`deferred-work.md`](_bmad-output/implementation-artifacts/deferred-work.md) | Parked follow-ups (includes XOXNO yield on locked deposits) |
+| [`prd.md`](docs/bmad-output/planning-artifacts/prd.md) | Product requirements (v1.2), epics and stories |
+| [`ARCHITECTURE-SPINE.md`](docs/bmad-output/planning-artifacts/architecture/architecture-Pactly-2026-09-16/ARCHITECTURE-SPINE.md) | Architecture decisions (AD-1…AD-14), consistency conventions |
+| [`DESIGN.md`](docs/bmad-output/planning-artifacts/ux-designs/ux-Pactly-2026-09-15/DESIGN.md) | Visual system spec — the "Editorial Warmth" direction the app ships with (warm paper, Newsreader + Instrument Sans, Pactly blue and escrow black as the trust colours, Phosphor icons; see the screenshot at the top of this README) |
+| [`EXPERIENCE.md`](docs/bmad-output/planning-artifacts/ux-designs/ux-Pactly-2026-09-15/EXPERIENCE.md) | Information architecture, states, copy rules, flows |
+| [`sprint-status.yaml`](docs/bmad-output/implementation-artifacts/sprint-status.yaml) | Per-story tracking status |
+| [`deferred-work.md`](docs/bmad-output/implementation-artifacts/deferred-work.md) | Parked follow-ups (includes XOXNO yield on locked deposits) |
 
 ## Skill files used
 
@@ -412,3 +584,34 @@ As required by the hackathon, planning and delivery were run with BMAD Method sk
 | bmad-build | `.claude/skills/bmad-build/SKILL.md` |
 | bmad-correct-course | `.claude/skills/bmad-correct-course/SKILL.md` |
 | bmad-retrospective | `.claude/skills/bmad-retrospective/SKILL.md` |
+
+### Passkey wallet fee sponsorship
+
+The Node API uses a dedicated payer, validates each authorized operation, and
+records a fee reservation in SQLite before submitting it. Set
+`PASSKEY_SPONSOR_MAX_FEE` and `PASSKEY_SPONSOR_DAILY_BUDGET` in stroops.
+The budget day uses UTC. The ledger records pending submissions conservatively
+until RPC reports their final fee. Deployments are throttled by IP and
+authenticated calls by wallet. Only the configured deployer and wallet Wasm
+are accepted. Set `PASSKEY_SPONSORED_CALLS` to exact `contract:method` pairs for
+any other Pactly calls you want to sponsor.
+
+The Vercel snapshot adapter has no transactional shared balance and returns
+sponsorship unavailable. Run the sponsorship endpoint on the Node backend
+with persistent SQLite. External relayer fee calculation is outside the
+backend's reservation and is no longer used by this endpoint.
+Passkey Kit sign-in uses `/auth/passkey-kit/session/options` followed by
+`/auth/passkey-kit/session/verify`. Configure `PACTLY_RP_ID` and
+`PACTLY_RP_ORIGIN` for the browser origin, and `PASSKEY_WALLET_WASM_HASH`
+when deploying a different approved wallet build. The API checks the Wasm
+and live signer against the configured network. Use the Node backend with
+persistent SQLite so every instance sees challenges consumed by other
+requests. The Vercel snapshot adapter returns 503 for these two routes.
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Booking lifecycle](docs/booking-lifecycle.md)
+- [Money and amounts](docs/money.md)
+- [Escrow contract boundary](docs/contract.md)
+- [Project summary](docs/PROJECT-SUMMARY.md)

@@ -6,6 +6,7 @@
  * fast and never waits for a real 15s/30s clock.
  */
 import "./testConfigEnv.js";
+import { sessionJwt } from "./helpers.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -16,10 +17,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { runRunnerTicksOnce, startRunner } from "../src/runner.js";
+import { createFakeClock } from "../src/clock.js";
+import { createTestApp, runTestRunnerTicksOnce, startTestRunner } from "./appHelper.js";
+import { configureTrustlessWorkCircuit, resetTrustlessWorkCircuit } from "../src/escrow/trustless-work/circuit.js";
+import { saveCircuitRecord } from "../src/db/trustlessWorkCircuit.js";
 import { openDatabase, type Db } from "../src/db/client.js";
 import { getJob, listJobStatus, tryAcquireJobLease } from "../src/db/jobs.js";
-import { JOB_NAMES, type JobContext, type JobDefinition } from "../src/jobs/registry.js";
+import { buildJobRegistry, JOB_NAMES, type JobContext, type JobDefinition } from "../src/jobs/registry.js";
 import { getBookingById, updateEscrowContractId } from "../src/db/bookings.js";
 import { closeDatabase, openTestDatabase, seedBooking, seedProviderProfile } from "./helpers.js";
 
@@ -47,7 +51,7 @@ test("a hold-expiry tick that throws is logged, isolated, and the runner keeps s
   const result = openTestDatabase();
   try {
     const logs: string[] = [];
-    const handle = startRunner(result.db, {
+    const handle = startTestRunner(result.db, {
       log: (message) => logs.push(message),
       reconcilerIntervalMs: 10_000_000, // effectively disabled for this test
       holdExpiryIntervalMs: 5,
@@ -82,7 +86,7 @@ test("the reconciler tick is skipped (not attempted) while Trustless Work config
     // "refuse before any network access" discipline the reconciler tick
     // must honor, exercised end to end through the runner.
     const logs: string[] = [];
-    const handle = startRunner(result.db, {
+    const handle = startTestRunner(result.db, {
       log: (message) => logs.push(message),
       reconcilerIntervalMs: 5,
       holdExpiryIntervalMs: 5,
@@ -148,7 +152,7 @@ test("a reconciler tick with complete config and an injected listEscrows actuall
     const listEscrows = async (): Promise<ListEscrowsResponse> => ({ data: [fakeRow], hasMore: false, nextCursor: null });
 
     const logs: string[] = [];
-    const handle = startRunner(result.db, {
+    const handle = startTestRunner(result.db, {
       log: (message) => logs.push(message),
       reconcilerIntervalMs: 5,
       holdExpiryIntervalMs: 10_000_000,
@@ -180,7 +184,7 @@ test("a reconciler tick whose injected listEscrows throws is logged, and the hol
     await updateEscrowContractId(result.db, bookingId, fakeContractId());
 
     const logs: string[] = [];
-    const handle = startRunner(result.db, {
+    const handle = startTestRunner(result.db, {
       log: (message) => logs.push(message),
       reconcilerIntervalMs: 5,
       holdExpiryIntervalMs: 5,
@@ -249,8 +253,8 @@ test("two runner instances over one database run each job once per interval in t
         await sleep(5);
         concurrent -= 1;
       });
-    const first = startRunner(shared.a, { jobs: [counting()], log: quiet, owner: "instance-a", random: () => 0 });
-    const second = startRunner(shared.b, { jobs: [counting()], log: quiet, owner: "instance-b", random: () => 0 });
+    const first = startTestRunner(shared.a, { jobs: [counting()], log: quiet, owner: "instance-a", random: () => 0 });
+    const second = startTestRunner(shared.b, { jobs: [counting()], log: quiet, owner: "instance-b", random: () => 0 });
     await sleep(560);
     await Promise.all([first.stop(), second.stop()]);
     // ~560 ms at a 50 ms interval (plus each 5 ms run) is about ten runs in
@@ -266,19 +270,35 @@ test("two runner instances over one database run each job once per interval in t
 test("a crashed holder's lease is taken over only after it expires", async () => {
   const result = openTestDatabase();
   try {
+    const clock = createFakeClock(1_700_000_000_000);
     // A process that took the lease and died without releasing it.
-    const crashedAt = Date.now();
-    assert.ok(tryAcquireJobLease(result.db, { name: "sweep", owner: "crashed", now: crashedAt, leaseMs: 200, skewToleranceMs: 0 }));
+    assert.ok(tryAcquireJobLease(result.db, { name: "sweep", owner: "crashed", now: clock.nowMs(), leaseMs: 200, skewToleranceMs: 0 }));
     const starts: number[] = [];
-    const runner = startRunner(result.db, {
-      jobs: [job("sweep", () => void starts.push(Date.now()), { intervalMs: 20 })],
+    const sweepJob = job("sweep", () => void starts.push(clock.nowMs()), { intervalMs: 20 });
+
+    // One millisecond before expiry: lease is still live, survivor must not run.
+    clock.advanceMs(199);
+    const before = await runTestRunnerTicksOnce(result.db, {
+      clock,
+      jobs: [sweepJob],
       log: quiet,
       owner: "survivor",
       skewToleranceMs: 0,
     });
-    await waitFor(() => starts.length > 0, 2_000);
-    await runner.stop();
-    assert.ok(starts[0]! >= crashedAt + 200, "must not run while the crashed holder's lease is still live");
+    assert.deepEqual(before.ran, []);
+    assert.equal(starts.length, 0, "must not run while the crashed holder's lease is still live");
+
+    // At expiry boundary (t + 200): survivor takes over and releases cleanly.
+    clock.advanceMs(1);
+    const atExpiry = await runTestRunnerTicksOnce(result.db, {
+      clock,
+      jobs: [sweepJob],
+      log: quiet,
+      owner: "survivor",
+      skewToleranceMs: 0,
+    });
+    assert.deepEqual(atExpiry.ran, ["sweep"]);
+    assert.equal(starts[0], 1_700_000_000_200);
     assert.equal(getJob(result.db, "sweep")?.leaseOwner, null, "released after the takeover run");
   } finally {
     closeDatabase(result);
@@ -307,7 +327,7 @@ test("a job that loses its lease mid-run stops before writing", async () => {
     let wrote = false;
     let refused: unknown;
     const logs: string[] = [];
-    const runner = startRunner(result.db, {
+    const runner = startTestRunner(result.db, {
       jobs: [
         job("writer", async (context) => {
           started = true;
@@ -342,26 +362,45 @@ test("a job that loses its lease mid-run stops before writing", async () => {
 test("failures back off instead of retrying at the base interval", async () => {
   const result = openTestDatabase();
   try {
+    const clock = createFakeClock(1_700_000_000_000);
     const starts: number[] = [];
-    const runner = startRunner(result.db, {
-      jobs: [job("flaky", () => {
-        starts.push(Date.now());
-        throw new Error("upstream down");
-      }, { intervalMs: 10 })],
-      log: quiet,
-      random: () => 0,
-    });
-    await sleep(400);
-    await runner.stop();
-    // Without backoff a 10 ms interval would run ~40 times in 400 ms; with
-    // it the delays go 20, 40, 80, 160 ms.
-    assert.ok(starts.length >= 3 && starts.length <= 7, `got ${starts.length} runs`);
-    const gaps = starts.slice(1).map((at, index) => at - starts[index]!);
-    for (let index = 1; index < gaps.length; index += 1) {
-      assert.ok(gaps[index]! >= gaps[index - 1]! * 1.5, `gaps must grow: ${gaps.join(", ")}`);
-    }
+    const flaky = job("flaky", () => {
+      starts.push(clock.nowMs());
+      throw new Error("upstream down");
+    }, { intervalMs: 10 });
+
+    const tick = () => runTestRunnerTicksOnce(result.db, { clock, jobs: [flaky], log: quiet, random: () => 0 });
+
+    // Failure 1 at t = 0 -> nextRunAt = 0 + 20 (interval * 2^1).
+    await tick();
+    clock.advanceMs(19);
+    assert.deepEqual((await tick()).ran, [], "not due before backoff delay");
+    clock.advanceMs(1);
+
+    // Failure 2 at t = 20 -> nextRunAt = 20 + 40 (interval * 2^2).
+    await tick();
+    clock.advanceMs(39);
+    assert.deepEqual((await tick()).ran, [], "not due before second backoff delay");
+    clock.advanceMs(1);
+
+    // Failure 3 at t = 60 -> nextRunAt = 60 + 80 (interval * 2^3).
+    await tick();
+    clock.advanceMs(79);
+    assert.deepEqual((await tick()).ran, [], "not due before third backoff delay");
+    clock.advanceMs(1);
+
+    // Failure 4 at t = 140 -> nextRunAt = 140 + 160 (interval * 2^4).
+    await tick();
+
+    assert.deepEqual(starts, [
+      1_700_000_000_000,
+      1_700_000_000_020,
+      1_700_000_000_060,
+      1_700_000_000_140,
+    ]);
     const row = getJob(result.db, "flaky");
-    assert.equal(row?.consecutiveFailures, starts.length);
+    assert.equal(row?.consecutiveFailures, 4);
+    assert.equal(row?.nextRunAt, 1_700_000_000_300);
     assert.match(row?.lastError ?? "", /upstream down/);
     assert.equal(row?.lastSucceededAt, null);
   } finally {
@@ -374,7 +413,7 @@ test("stop() waits for a running job to finish", async () => {
   try {
     let started = false;
     let finished = false;
-    const runner = startRunner(result.db, {
+    const runner = startTestRunner(result.db, {
       jobs: [job("slow", async () => {
         started = true;
         await sleep(150);
@@ -397,7 +436,7 @@ test("stop() waits at most a job's timeout; a timed-out run is a failure whose l
   const result = openTestDatabase();
   try {
     let started = false;
-    const runner = startRunner(result.db, {
+    const runner = startTestRunner(result.db, {
       jobs: [job("stuck", async () => {
         started = true;
         await new Promise(() => undefined); // never settles
@@ -437,19 +476,19 @@ test("the serverless path runs only due jobs, once across overlapping requests, 
       job("b", () => void (counts.b += 1), { intervalMs: 60_000 }),
     ];
     // No budget left: nothing runs, nothing is recorded as run.
-    const none = await runRunnerTicksOnce(result.db, { jobs, log: quiet, budgetMs: 0 });
+    const none = await runTestRunnerTicksOnce(result.db, { jobs, log: quiet, budgetMs: 0 });
     assert.deepEqual(none, { ran: [], skipped: ["a", "b"] });
 
     // Two overlapping requests: each job runs once in total.
     const [first, second] = await Promise.all([
-      runRunnerTicksOnce(result.db, { jobs, log: quiet, owner: "request-1" }),
-      runRunnerTicksOnce(result.db, { jobs, log: quiet, owner: "request-2" }),
+      runTestRunnerTicksOnce(result.db, { jobs, log: quiet, owner: "request-1" }),
+      runTestRunnerTicksOnce(result.db, { jobs, log: quiet, owner: "request-2" }),
     ]);
     assert.deepEqual(counts, { a: 1, b: 1 });
     assert.deepEqual([...first.ran, ...second.ran].sort(), ["a", "b"]);
 
     // Not due again for a minute.
-    assert.deepEqual((await runRunnerTicksOnce(result.db, { jobs, log: quiet })).ran, []);
+    assert.deepEqual((await runTestRunnerTicksOnce(result.db, { jobs, log: quiet })).ran, []);
   } finally {
     closeDatabase(result);
   }
@@ -458,11 +497,11 @@ test("the serverless path runs only due jobs, once across overlapping requests, 
 test("the job listing shows registered jobs that never ran and rows for jobs no longer registered", async () => {
   const result = openTestDatabase();
   try {
-    await runRunnerTicksOnce(result.db, { jobs: [job("hold-expiry", () => undefined)], log: quiet });
+    await runTestRunnerTicksOnce(result.db, { jobs: [job("hold-expiry", () => undefined)], log: quiet });
     result.sqlite.prepare(`INSERT INTO jobs (name, run_count) VALUES ('retired-job', 3)`).run();
     const listing = listJobStatus(result.db, JOB_NAMES);
     const byName = new Map(listing.map((row) => [row.name, row]));
-    assert.deepEqual([...byName.keys()], ["hold-expiry", "reconciler", "retired-job"]);
+    assert.deepEqual([...byName.keys()], ["anchor-poll", "event-worker", "hold-expiry", "native-reconciler", "notifications", "payment-reconciler", "purge", "reconciler", "retired-job", "ttl-keeper"]);
     assert.equal(byName.get("hold-expiry")?.runCount, 1);
     assert.equal(byName.get("reconciler")?.runCount, 0, "registered but never run");
     assert.equal(byName.get("reconciler")?.registered, true);
@@ -476,32 +515,130 @@ test("the job listing shows registered jobs that never ran and rows for jobs no 
 test("GET /admin/jobs lists the job table to an admin and 404s for anyone else", async (t) => {
   let loaded;
   try {
-    loaded = await Promise.all([import("../src/app.js"), import("../src/auth/challenge.js"), import("../src/config.js")]);
+    loaded = await Promise.all([import("./appHelper.js"), import("../src/auth/challenge.js"), import("../src/config.js")]);
   } catch (error) {
     // Upstream main currently has duplicate declarations that stop app.ts
     // from loading at all (being repaired in Pactly-projects/Pactly#297).
     t.skip(`app.ts does not load on this base: ${(error as Error).message.split("\n")[0]}`);
     return;
   }
-  const [{ createApp }, { issuePactlyJwt }, { config }] = loaded;
+  const [{ createTestApp }, { issuePactlyJwt }, { config }] = loaded;
   const result = openTestDatabase();
   try {
-    await runRunnerTicksOnce(result.db, { jobs: [job("hold-expiry", () => undefined)], log: quiet });
-    const app = createApp(result.db);
+    await runTestRunnerTicksOnce(result.db, { jobs: [job("hold-expiry", () => undefined)], log: quiet });
+    const app = createTestApp(result.db);
     const admin = "GADMINWALLETFORJOBSTEST";
     config.adminWallets.push(admin);
     try {
-      const allowed = await app.request("/admin/jobs", { headers: { authorization: `Bearer ${await issuePactlyJwt(admin)}` } });
+      const allowed = await app.request("/admin/jobs", { headers: { authorization: `Bearer ${await sessionJwt(admin)}` } });
       assert.equal(allowed.status, 200);
       const body = (await allowed.json()) as { jobs: Array<{ name: string; runCount: number; registered: boolean }> };
-      assert.deepEqual(body.jobs.map((row) => row.name), ["hold-expiry", "reconciler"]);
-      assert.equal(body.jobs[0]!.runCount, 1);
-      const refused = await app.request("/admin/jobs", { headers: { authorization: `Bearer ${await issuePactlyJwt("GSOMEONEELSE")}` } });
+      assert.deepEqual(body.jobs.map((row) => row.name), ["anchor-poll", "event-worker", "hold-expiry", "native-reconciler", "notifications", "payment-reconciler", "purge", "reconciler", "ttl-keeper"]);
+      assert.equal(body.jobs.find((row) => row.name === "hold-expiry")?.runCount, 1);
+      assert.equal(body.jobs.find((row) => row.name === "hold-expiry")?.runCount, 1);
+      const refused = await app.request("/admin/jobs", { headers: { authorization: `Bearer ${await sessionJwt("GSOMEONEELSE")}` } });
       assert.equal(refused.status, 404);
     } finally {
       config.adminWallets.splice(config.adminWallets.indexOf(admin), 1);
     }
   } finally {
+    closeDatabase(result);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Issue #219: the booking TTL keeper job
+// ---------------------------------------------------------------------------
+
+function ttlKeeperJob(db: Db, logs: string[], enabled: boolean, onRun: () => void): JobDefinition {
+  const jobs = buildJobRegistry({
+    db,
+    clock: createFakeClock(1_700_000_000_000),
+    log: (message) => logs.push(message),
+    listEscrows: async () => {
+      throw new Error("not used");
+    },
+    reconcilerConfigComplete: () => false,
+    ttlKeeperEnabled: () => enabled,
+    runTtlKeeper: async () => onRun(),
+  });
+  const keeper = jobs.find((entry) => entry.name === "ttl-keeper");
+  assert.ok(keeper, "the registry declares the ttl-keeper job");
+  return keeper;
+}
+
+function context(): JobContext {
+  return {
+    assertLease: () => undefined,
+    assertNotStopping: () => undefined,
+    signal: new AbortController().signal,
+    startedAt: Date.now(),
+  };
+}
+
+test("the ttl-keeper job is skipped with one log line when the native adapter or operations account is missing", async () => {
+  const result = openTestDatabase();
+  try {
+    const logs: string[] = [];
+    let ran = 0;
+    const keeper = ttlKeeperJob(result.db, logs, false, () => {
+      ran += 1;
+    });
+    await keeper.run(context());
+    await keeper.run(context());
+    assert.equal(ran, 0);
+    assert.equal(logs.filter((message) => message.includes("ttl-keeper tick skipped")).length, 1);
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("the ttl-keeper job runs when the native adapter and operations account are configured", async () => {
+  const result = openTestDatabase();
+  try {
+    const logs: string[] = [];
+    let ran = 0;
+    const keeper = ttlKeeperJob(result.db, logs, true, () => {
+      ran += 1;
+    });
+    await keeper.run(context());
+    assert.equal(ran, 1);
+    assert.equal(logs.length, 0);
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("runRunnerTicksOnce skips the reconciler when the circuit is open", async () => {
+  resetTrustlessWorkCircuit();
+  const result = openTestDatabase();
+  try {
+    const providerProfileId = await seedProviderProfile(result);
+    const bookingId = await seedBooking(result, { providerProfileId });
+    await updateEscrowContractId(result.db, bookingId, fakeContractId());
+    configureTrustlessWorkCircuit({ db: result.db, failureThreshold: 1, openMs: 60_000 });
+    await saveCircuitRecord(result.db, {
+      state: "open",
+      consecutiveFailures: 5,
+      openedAtMs: Date.now(),
+      probeInFlight: false,
+      lastReconcileAtMs: null,
+    });
+
+    let listed = false;
+    const logs: string[] = [];
+    await runTestRunnerTicksOnce(result.db, {
+      log: (message) => logs.push(message),
+      reconcilerConfigComplete: () => true,
+      listEscrows: async () => {
+        listed = true;
+        return { data: [], hasMore: false, nextCursor: null };
+      },
+    });
+    assert.equal(listed, false, "an open breaker must skip the Trustless Work list call");
+    assert.ok(logs.some((message) => message.includes("circuit is open")));
+  } finally {
+    resetTrustlessWorkCircuit();
     closeDatabase(result);
   }
 });

@@ -19,6 +19,7 @@ import { and, eq, gte, inArray, lte } from "drizzle-orm";
 import type { Db, DbOrTx } from "../db/client.js";
 import {
   appendProviderLedgerEntrySync,
+  hasDepositOutcomeEntrySync,
   hasProviderLedgerSourceKeySync,
   listProviderLedgerEntriesSync,
   type ProviderLedgerRow,
@@ -29,6 +30,7 @@ import {
   escrowDisputeResolutions,
   processedEvents,
   providerLedgerEntries,
+  providerProfiles,
   PROVIDER_LEDGER_KINDS,
   type DisputeOutcome,
   type EscrowState,
@@ -74,12 +76,28 @@ function toSeconds(value: number): number {
 // Write helpers (all synchronous, meant to run inside the state change's tx)
 // ---------------------------------------------------------------------------
 
+/** Runs one ledger write inside a caller's transaction without ever failing
+ * that transaction: the state change it accompanies (a payment already
+ * confirmed on chain, an escrow outcome) must be recorded exactly as before
+ * even when the entry cannot be built (a legacy non-integer amount, say).
+ * The miss is logged, and the backfill reports the same booking. */
+export function safeLedgerWriteSync(label: string, write: () => boolean): boolean {
+  try {
+    return write();
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    console.error(`[provider-ledger] ${label}: entry not written -- ${reason}`);
+    return false;
+  }
+}
+
 export function writeDepositLedgerForChainEventSync(
   tx: DbOrTx,
   booking: Pick<BookingRow, "id" | "providerProfileId" | "depositAmount" | "escrowReleaseTxHash">,
   eventType: string,
   occurredAt: number,
 ): boolean {
+  if (hasDepositOutcomeEntrySync(tx, booking.id)) return false;
   switch (eventType) {
     case "released":
       return appendProviderLedgerEntrySync(tx, {
@@ -124,7 +142,11 @@ export function writeReconcilerLedgerEntrySync(
   outcome: DisputeOutcome | undefined,
   txHash: string | null,
   occurredAt: number,
+  /** Issue #245: the provider's side of a `"split"` decision. */
+  splitProviderAmount: string | null = null,
 ): boolean {
+  if (action !== "released" && action !== "resolved") return false;
+  if (hasDepositOutcomeEntrySync(tx, booking.id)) return false;
   if (action === "released") {
     return appendProviderLedgerEntrySync(tx, {
       providerProfileId: booking.providerProfileId,
@@ -141,7 +163,10 @@ export function writeReconcilerLedgerEntrySync(
       providerProfileId: booking.providerProfileId,
       bookingId: booking.id,
       kind: "dispute_split",
-      amount: signedAmount(booking.depositAmount, outcome === "refund-client"),
+      amount:
+        outcome === "split" && splitProviderAmount !== null
+          ? signedAmount(splitProviderAmount)
+          : signedAmount(booking.depositAmount, outcome === "refund-client"),
       txHash,
       occurredAt,
       sourceKey: `booking:${booking.id}:dispute_split`,
@@ -242,6 +267,92 @@ export function writeCashOutFailedSync(
     txHash: null,
     occurredAt,
     sourceKey: `cashout:${cashOut.id}:cash_out_failed`,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Entry points for the db-layer writers. Each one reads what it needs inside
+// the caller's transaction and never throws into it.
+// ---------------------------------------------------------------------------
+
+function bookingForLedger(tx: DbOrTx, bookingId: string) {
+  return tx
+    .select({
+      id: bookings.id,
+      providerProfileId: bookings.providerProfileId,
+      balanceAmount: bookings.balanceAmount,
+      inPersonBalanceAmount: bookings.inPersonBalanceAmount,
+      inPersonBalancePreviousAmount: bookings.inPersonBalancePreviousAmount,
+    })
+    .from(bookings)
+    .where(eq(bookings.id, bookingId))
+    .get();
+}
+
+export function recordBalancePaidPlatformLedgerSync(tx: DbOrTx, bookingId: string, txHash: string, occurredAt: number): boolean {
+  return safeLedgerWriteSync(`booking ${bookingId} balance_paid_platform`, () => {
+    const booking = bookingForLedger(tx, bookingId);
+    return booking ? writeBalancePaidPlatformSync(tx, booking, txHash, occurredAt) : false;
+  });
+}
+
+export function recordBalancePaidCashLedgerSync(tx: DbOrTx, bookingId: string, occurredAt: number): boolean {
+  return safeLedgerWriteSync(`booking ${bookingId} balance_paid_cash`, () => {
+    const booking = bookingForLedger(tx, bookingId);
+    return booking ? writeBalancePaidCashSync(tx, booking, occurredAt, "balance") : false;
+  });
+}
+
+/** After the first in-person figure was stored on the booking. */
+export function recordInPersonBalanceLedgerSync(tx: DbOrTx, bookingId: string, occurredAt: number): boolean {
+  return safeLedgerWriteSync(`booking ${bookingId} in_person_balance`, () => {
+    const booking = bookingForLedger(tx, bookingId);
+    if (!booking || booking.inPersonBalanceAmount === null) return false;
+    return writeBalancePaidCashSync(
+      tx,
+      { id: booking.id, providerProfileId: booking.providerProfileId, balanceAmount: booking.inPersonBalanceAmount },
+      occurredAt,
+      "in_person",
+    );
+  });
+}
+
+/** After the one correction was stored: the booking row now carries both the
+ * new figure and the one it replaced. */
+export function recordInPersonBalanceCorrectionLedgerSync(tx: DbOrTx, bookingId: string, occurredAt: number): boolean {
+  return safeLedgerWriteSync(`booking ${bookingId} balance_cash_correction`, () => {
+    const booking = bookingForLedger(tx, bookingId);
+    if (!booking || booking.inPersonBalanceAmount === null || booking.inPersonBalancePreviousAmount === null) return false;
+    return writeBalanceCashCorrectionSync(
+      tx,
+      booking,
+      booking.inPersonBalanceAmount,
+      booking.inPersonBalancePreviousAmount,
+      occurredAt,
+    );
+  });
+}
+
+function cashOutForLedger(tx: DbOrTx, cashOutId: string) {
+  return tx
+    .select({ id: cashOuts.id, amount: cashOuts.amount, providerProfileId: providerProfiles.id })
+    .from(cashOuts)
+    .innerJoin(providerProfiles, eq(providerProfiles.walletAddress, cashOuts.providerWalletAddress))
+    .where(eq(cashOuts.id, cashOutId))
+    .get();
+}
+
+export function recordCashOutSentLedgerSync(tx: DbOrTx, cashOutId: string, txHash: string, occurredAt: number): boolean {
+  return safeLedgerWriteSync(`cash-out ${cashOutId} cash_out_sent`, () => {
+    const cashOut = cashOutForLedger(tx, cashOutId);
+    return cashOut ? writeCashOutSentSync(tx, cashOut, txHash, occurredAt) : false;
+  });
+}
+
+export function recordCashOutFailedLedgerSync(tx: DbOrTx, cashOutId: string, occurredAt: number): boolean {
+  return safeLedgerWriteSync(`cash-out ${cashOutId} cash_out_failed`, () => {
+    const cashOut = cashOutForLedger(tx, cashOutId);
+    return cashOut ? writeCashOutFailedSync(tx, cashOut, occurredAt) : false;
   });
 }
 
@@ -533,7 +644,10 @@ export async function backfillProviderLedger(db: Db): Promise<LedgerBackfillRepo
           providerProfileId: booking.providerProfileId,
           bookingId: booking.id,
           kind: "dispute_split",
-          amount: signedAmount(booking.depositAmount, resolution.outcome === "refund-client"),
+          amount:
+            resolution.outcome === "split" && resolution.providerAmount !== null && validAmount(resolution.providerAmount)
+              ? signedAmount(resolution.providerAmount)
+              : signedAmount(booking.depositAmount, resolution.outcome === "refund-client"),
           txHash: resolution.txHash,
           occurredAt,
           sourceKey: `booking:${booking.id}:dispute_split`,

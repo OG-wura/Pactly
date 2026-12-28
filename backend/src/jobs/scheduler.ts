@@ -16,14 +16,17 @@
 import { hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 
+import { clockFromMsFn, elapsedMs, type Clock } from "../clock.js";
 import type { Db } from "../db/client.js";
-import { finishJob, getJob, holdsJobLease, renewJobLease, tryAcquireJobLease } from "../db/jobs.js";
-import { LeaseLostError, type JobContext, type JobDefinition } from "./registry.js";
+import { finishJob, getJob, holdsJobLease, releaseJobLease, renewJobLease, tryAcquireJobLease } from "../db/jobs.js";
+import { LeaseLostError, RunnerStoppingError, type JobContext, type JobDefinition } from "./registry.js";
 
 export interface SchedulerOptions {
   /** Unique per runner instance (default: host, pid and a random suffix). */
   owner: string;
   log: (message: string) => void;
+  clock: Clock;
+  /** Legacy epoch-ms callback; prefer `clock`. */
   now?: () => number;
   random?: () => number;
   /** Lease length; defaults to the job's timeout plus 10 s, so a job that
@@ -32,6 +35,12 @@ export interface SchedulerOptions {
   /** How long past expiry another instance waits before taking a lease
    * over, to absorb clock differences between instances (default 5 s). */
   skewToleranceMs?: number;
+  /** `true` once the runner is stopping; jobs see it between batches. */
+  isStopping?: () => boolean;
+}
+
+function schedulerClock(options: SchedulerOptions): Clock {
+  return options.now ? clockFromMsFn(options.now) : options.clock;
 }
 
 export function newOwnerId(): string {
@@ -55,7 +64,7 @@ export function nextRunDelay(job: JobDefinition, failures: number, random: () =>
 export type JobRunOutcome =
   /** The lease was held elsewhere, or the job was not due. */
   | { ran: false }
-  | { ran: true; status: "succeeded" | "failed" | "timed-out" | "lost"; error?: string };
+  | { ran: true; status: "succeeded" | "failed" | "timed-out" | "lost" | "stopped"; error?: string };
 
 function describe(error: unknown): string {
   return error instanceof Error ? (error.stack ?? error.message) : String(error);
@@ -70,10 +79,10 @@ export async function runJobUnderLease(
   options: SchedulerOptions,
   run: { timeoutMs?: number; ignoreSchedule?: boolean } = {},
 ): Promise<JobRunOutcome> {
-  const clock = options.now ?? Date.now;
+  const clock = schedulerClock(options);
   const random = options.random ?? Math.random;
   const leaseMs = (options.leaseMs ?? defaultLeaseMs)(job);
-  const startedAt = clock();
+  const startedAt = clock.nowMs();
   const acquired = tryAcquireJobLease(db, {
     name: job.name,
     owner: options.owner,
@@ -94,7 +103,7 @@ export async function runJobUnderLease(
   };
   const renewal = setInterval(() => {
     try {
-      if (!renewJobLease(db, job.name, options.owner, clock(), leaseMs)) lose();
+      if (!renewJobLease(db, job.name, options.owner, clock.nowMs(), leaseMs)) lose();
     } catch {
       lose();
     }
@@ -104,6 +113,9 @@ export async function runJobUnderLease(
   const context: JobContext = {
     signal: controller.signal,
     startedAt,
+    assertNotStopping() {
+      if (options.isStopping?.()) throw new RunnerStoppingError(job.name);
+    },
     assertLease() {
       if (!lost) {
         try {
@@ -134,8 +146,8 @@ export async function runJobUnderLease(
   clearInterval(renewal);
   clearTimeout(timer);
 
-  const finishedAt = clock();
-  const durationMs = finishedAt - startedAt;
+  const finishedAt = clock.nowMs();
+  const durationMs = elapsedMs(startedAt, finishedAt);
 
   if (outcome === "timeout") {
     // Stop the abandoned run from writing, and leave its lease to expire.
@@ -157,6 +169,14 @@ export async function runJobUnderLease(
   if (lost) {
     options.log(`[runner] ${job.name} lost its lease during the run; its remaining work was abandoned`);
     return { ran: true, status: "lost" };
+  }
+
+  if (outcome.error instanceof RunnerStoppingError) {
+    // Neither a success nor a failure: leave the schedule as it was, so
+    // whichever instance runs next picks the job up straight away.
+    options.log(`[runner] ${job.name} stopped early: the runner is shutting down`);
+    releaseJobLease(db, job.name, options.owner);
+    return { ran: true, status: "stopped" };
   }
 
   const error = outcome.error === null ? null : describe(outcome.error);
@@ -182,7 +202,7 @@ export async function runJobUnderLease(
  * -- never longer than the job's interval, so a missed update is never
  * waited on for long. */
 export function delayUntilNextAttempt(db: Db, job: JobDefinition, options: SchedulerOptions): number {
-  const now = (options.now ?? Date.now)();
+  const now = schedulerClock(options).nowMs();
   const row = getJob(db, job.name);
   if (!row) return job.intervalMs;
   let at = row.nextRunAt ?? now;

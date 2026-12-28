@@ -1,3 +1,4 @@
+import { sessionJwt } from "./helpers.js";
 /**
  * Editing a pending provider application in place: the applicant can correct
  * the fields the form collected, the admin queue reads the corrected values,
@@ -8,7 +9,7 @@ import "./testConfigEnvAdmin.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { NON_RESOLVER_ADMIN_WALLET } from "./testConfigEnvAdmin.js";
 import { closeDatabase, openTestDatabase, seedCategory, USDC_READY_WALLET_DEPS } from "./helpers.js";
@@ -47,14 +48,14 @@ function correctedApplication(categoryId: string) {
 }
 
 async function bearer(walletAddress: string): Promise<{ authorization: string; "content-type": string }> {
-  return { authorization: `Bearer ${await issuePactlyJwt(walletAddress)}`, "content-type": "application/json" };
+  return { authorization: `Bearer ${await sessionJwt(walletAddress)}`, "content-type": "application/json" };
 }
 
 test("a pending application can be edited; the admin queue and panel see the new fields, and it stays unapproved", async () => {
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-edit", "Barbershop");
-    const app = createApp(result.db, { usdcTrustlineDeps: USDC_READY_WALLET_DEPS });
+    const app = createTestApp(result.db, { usdcTrustlineDeps: USDC_READY_WALLET_DEPS });
     const applicant = await bearer(APPLICANT);
     const admin = await bearer(NON_RESOLVER_ADMIN_WALLET);
 
@@ -155,7 +156,7 @@ test("an invalid edit changes nothing", async () => {
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-edit-invalid", "Barbershop");
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const applicant = await bearer(APPLICANT);
 
     const created = await app.request("/me/provider/application", {
@@ -201,7 +202,7 @@ test("another wallet cannot edit the application", async () => {
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-edit-wallet", "Barbershop");
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const applicant = await bearer(APPLICANT);
     const other = await bearer(OTHER_WALLET);
 
@@ -233,7 +234,7 @@ test("a rejected application rejects the edit too", async () => {
   const result = openTestDatabase();
   try {
     const categoryId = await seedCategory(result, "cat-edit-rejected", "Barbershop");
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const applicant = await bearer(APPLICANT);
     const admin = await bearer(NON_RESOLVER_ADMIN_WALLET);
 

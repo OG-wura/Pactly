@@ -2,36 +2,28 @@
  * Issue #355: the append-only provider earnings ledger. Each lifecycle path
  * writes exactly one entry in the same transaction as its state change,
  * replaying a reconciler batch or the backfill writes nothing new, sums use
- * BigInt, the week totals read from the ledger, and GET /me/provider/ledger
- * pages by cursor within the caller's own shop.
+ * BigInt, and GET /me/provider/ledger pages by cursor within the caller's
+ * own shop. The deposit week totals keep their own computation.
  */
 import "./testConfigEnv.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import {
-  Asset,
-  BASE_FEE,
-  Keypair,
-  Operation,
-  StrKey,
-  TransactionBuilder,
-} from "@stellar/stellar-sdk";
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import type { EscrowSummary, SingleReleaseEscrowSnapshot } from "@trustless-work/escrow-js";
 
-import { config } from "../src/config.js";
 import { processEvent } from "../src/chain/event-worker.js";
 import {
-  correctInPersonBalanceOnce,
+  correctInPersonBalanceOnceSync,
   getBookingById,
-  markBalancePaidCashIfUnpaid,
-  markBalancePaidPlatform,
+  markBalancePaidCashIfUnpaidSync,
+  markBalancePaidPlatformSync,
   recordInPersonBalance,
   updateEscrowContractId,
   updateEscrowStateSync,
   type BookingRow,
 } from "../src/db/bookings.js";
-import { insertCashOut } from "../src/db/cashOuts.js";
+import { getCashOutById, insertCashOutSync, markCashOutSentSync, updateCashOutSync } from "../src/db/cashOuts.js";
 import { recordEscrowDisputeResolution } from "../src/db/escrowDisputeResolutions.js";
 import {
   appendProviderLedgerEntrySync,
@@ -39,13 +31,13 @@ import {
 } from "../src/db/providerLedger.js";
 import { processedEvents } from "../src/db/schema.js";
 import { processEscrowRow } from "../src/escrow/trustless-work/reconciler.js";
-import { submitCashOut } from "../src/services/cashOut.js";
 import {
   backfillProviderLedger,
   getProviderDepositTotalsFromLedger,
   getProviderLedgerBalances,
   InvalidLedgerQueryError,
   listProviderLedger,
+  recordBalancePaidPlatformLedgerSync,
   writeCashOutFailedSync,
 } from "../src/services/providerLedger.js";
 import { NotAProviderError } from "../src/services/errors.js";
@@ -263,22 +255,34 @@ test("platform/cash balances, in-person figure and its one correction append ent
       depositAmount: "1000000",
       balanceAmount: "500000",
     });
-    assert.equal(await markBalancePaidPlatform(result.db, platform, "platform-tx-hash", 1_800_000_000), true);
+    const inTx = <T>(fn: (tx: Parameters<typeof markBalancePaidPlatformSync>[0]) => T): T => result.db.transaction(fn);
+    assert.equal(inTx((tx) => markBalancePaidPlatformSync(tx, platform, "platform-tx-hash")), true);
     // A second write declines and appends nothing.
-    assert.equal(await markBalancePaidPlatform(result.db, platform, "platform-tx-hash", 1_800_000_000), false);
+    assert.equal(inTx((tx) => markBalancePaidPlatformSync(tx, platform, "platform-tx-hash")), false);
+    // The state change and its entry roll back together.
+    const rolledBack = await seedBooking(result, { providerProfileId, balanceAmount: "777" });
+    assert.throws(() =>
+      inTx((tx) => {
+        markBalancePaidPlatformSync(tx, rolledBack, "rolled-back-hash");
+        throw new Error("abort");
+      }),
+    );
+    assert.equal((await getBookingById(result.db, rolledBack))?.balanceState, "unpaid");
 
     const cash = await seedBooking(result, { providerProfileId, balanceAmount: "250000" });
-    assert.equal(await markBalancePaidCashIfUnpaid(result.db, cash, 1_800_000_010), true);
-    assert.equal(await markBalancePaidCashIfUnpaid(result.db, cash, 1_800_000_010), false);
+    assert.equal(inTx((tx) => markBalancePaidCashIfUnpaidSync(tx, cash)), true);
+    assert.equal(inTx((tx) => markBalancePaidCashIfUnpaidSync(tx, cash)), false);
 
     // In-person balance on a cancelled booking, then its single correction.
     const cancelled = await seedBooking(result, { providerProfileId, depositAmount: "1000000" });
     updateEscrowStateSync(result.db, cancelled, "refunded");
-    assert.equal(await recordInPersonBalance(result.db, cancelled, "300000", 1_800_000_020), true);
-    assert.equal(await correctInPersonBalanceOnce(result.db, cancelled, "400000", 1_800_000_030), true);
-    assert.equal(await correctInPersonBalanceOnce(result.db, cancelled, "500000", 1_800_000_040), false);
+    assert.equal(await recordInPersonBalance(result.db, cancelled, "300000"), true);
+    assert.equal(await recordInPersonBalance(result.db, cancelled, "999999"), false);
+    assert.equal(inTx((tx) => correctInPersonBalanceOnceSync(tx, cancelled, "400000", 1_800_000_030)), true);
+    assert.equal(inTx((tx) => correctInPersonBalanceOnceSync(tx, cancelled, "500000", 1_800_000_040)), false);
 
     const rows = listAllProviderLedgerEntriesSync(result.db, providerProfileId);
+    assert.equal(rows.length, 4, "declined and rolled-back writes append nothing");
     const byKey = Object.fromEntries(rows.map((row) => [row.sourceKey, row]));
     assert.equal(byKey[`booking:${platform}:balance_paid_platform`]?.amount, "500000");
     assert.equal(byKey[`booking:${platform}:balance_paid_platform`]?.txHash, "platform-tx-hash");
@@ -288,7 +292,9 @@ test("platform/cash balances, in-person figure and its one correction append ent
     assert.equal(byKey[`booking:${cancelled}:balance_cash_correction`]?.kind, "balance_cash_correction");
     assert.equal(byKey[`booking:${cancelled}:balance_cash_correction`]?.amount, "100000");
 
-    const balances = await getProviderLedgerBalances(result.db, wallet, { from: 1_800_000_000, to: 1_800_000_040 });
+    assert.equal(byKey[`booking:${cancelled}:balance_cash_correction`]?.occurredAt, 1_800_000_030);
+
+    const balances = await getProviderLedgerBalances(result.db, wallet);
     assert.equal(balances.asset, "USDC");
     assert.equal(balances.balances.balance_paid_platform, "500000");
     assert.equal(balances.balances.balance_paid_cash, "550000");
@@ -299,78 +305,57 @@ test("platform/cash balances, in-person figure and its one correction append ent
   }
 });
 
+function seedCashOut(result: ReturnType<typeof openTestDatabase>, wallet: string, amount: string, status: "awaiting_signature" | "failed" | "expired" = "awaiting_signature"): string {
+  const id = randomUUID();
+  insertCashOutSync(result.db, {
+    id,
+    providerWalletAddress: wallet,
+    anchorTransactionId: `anchor-${id}`,
+    treasuryAccount: fakeAddress(),
+    memo: "memo",
+    memoType: "id",
+    amount,
+    fiatAmount: "25.00",
+    fiatCurrency: "TRY",
+    anchorStatus: "pending",
+    status,
+    paymentBuiltHash: `built-${id}`,
+    createdAt: 1_800_000_000,
+    updatedAt: 1_800_000_000,
+  });
+  return id;
+}
+
 test("cash-out sent and failed append signed entries; a failure before sending appends nothing", async () => {
   const result = openTestDatabase();
   try {
     const wallet = "GLEDGERWALLET3";
     const providerProfileId = await seedProviderProfile(result, { walletAddress: wallet });
-    const source = Keypair.random();
-    const built = new TransactionBuilder(
-      new (await import("@stellar/stellar-sdk")).Account(source.publicKey(), "1"),
-      { fee: BASE_FEE, networkPassphrase: config.stellarNetworkPassphrase },
-    )
-      .addOperation(
-        Operation.payment({
-          destination: Keypair.random().publicKey(),
-          asset: Asset.native(),
-          amount: "0.1",
-        }),
-      )
-      .setTimeout(60)
-      .build();
-    built.sign(source);
-    const builtHash = Buffer.from(built.hash()).toString("hex").toLowerCase();
-
-    const id = randomUUID();
-    await insertCashOut(result.db, {
-      id,
-      providerWalletAddress: wallet,
-      anchorTransactionId: `anchor-${id}`,
-      treasuryAccount: fakeAddress(),
-      memo: "memo",
-      memoType: "id",
-      amount: "2500000",
-      fiatAmount: "25.00",
-      fiatCurrency: "TRY",
-      anchorStatus: "pending",
-      status: "awaiting_signature",
-      paymentBuiltHash: builtHash,
-      createdAt: 1_800_000_000,
-      updatedAt: 1_800_000_000,
-    });
+    const id = seedCashOut(result, wallet, "2500000");
 
     // Failure before any transfer left the wallet: no ledger entry.
-    dbTransaction(result.db, (tx) => {
-      assert.equal(
-        writeCashOutFailedSync(tx, { id, providerProfileId, amount: "2500000" }, 1_800_000_001),
-        false,
-      );
-    });
+    result.db.transaction((tx) => updateCashOutSync(tx, id, { status: "failed", reason: "x", updatedAt: 1_800_000_001 }));
+    assert.equal(listAllProviderLedgerEntriesSync(result.db, providerProfileId).length, 0);
 
-    await submitCashOut(result.db, wallet, id, built.toXDR(), {
-      now: () => 1_800_000_100_000,
-      submitPayment: {
-        sendTransaction: async () =>
-          ({ status: "PENDING", hash: "cashout-payment-tx" }) as never,
-        waitForTransaction: async () =>
-          ({ status: "SUCCESS" }) as never,
-      },
-    });
+    // A late confirmation moves the failed row to sent: one entry, written by
+    // the one writer every "mark sent" path goes through.
+    assert.equal(result.db.transaction((tx) => markCashOutSentSync(tx, id, "cashout-payment-tx", 1_800_000_100)), true);
+    assert.equal(result.db.transaction((tx) => markCashOutSentSync(tx, id, "other-tx", 1_800_000_101)), false);
+    assert.equal((await getCashOutById(result.db, id))?.status, "sent");
 
     let rows = listAllProviderLedgerEntriesSync(result.db, providerProfileId);
     assert.deepEqual(
-      rows.map((row) => [row.kind, row.amount, row.cashOutId, row.txHash]),
-      [["cash_out_sent", "-2500000", id, "cashout-payment-tx"]],
+      rows.map((row) => [row.kind, row.amount, row.cashOutId, row.txHash, row.occurredAt]),
+      [["cash_out_sent", "-2500000", id, "cashout-payment-tx", 1_800_000_100]],
     );
 
-    // The anchor later reports failed: the reversal entry is appended once.
+    // The anchor later reports failed: the reversal entry is appended once,
+    // however many times the status is written again.
+    result.db.transaction((tx) => updateCashOutSync(tx, id, { status: "failed", updatedAt: 1_800_000_200 }));
+    result.db.transaction((tx) => updateCashOutSync(tx, id, { status: "failed", updatedAt: 1_800_000_300 }));
     dbTransaction(result.db, (tx) => {
       assert.equal(
-        writeCashOutFailedSync(tx, { id, providerProfileId, amount: "2500000" }, 1_800_000_200),
-        true,
-      );
-      assert.equal(
-        writeCashOutFailedSync(tx, { id, providerProfileId, amount: "2500000" }, 1_800_000_200),
+        writeCashOutFailedSync(tx, { id, providerProfileId, amount: "2500000" }, 1_800_000_400),
         false,
       );
     });
@@ -382,6 +367,75 @@ test("cash-out sent and failed append signed entries; a failure before sending a
         ["cash_out_sent", "-2500000"],
       ],
     );
+
+    // An expired row confirmed late is recorded as sent too; a cash-out sent
+    // by a wallet with no shop appends nothing and still changes state.
+    const expired = seedCashOut(result, wallet, "100", "expired");
+    assert.equal(result.db.transaction((tx) => markCashOutSentSync(tx, expired, "late-tx", 1_800_000_500)), true);
+    const orphan = seedCashOut(result, "GNOSHOPWALLET", "100");
+    assert.equal(result.db.transaction((tx) => markCashOutSentSync(tx, orphan, "orphan-tx", 1_800_000_600)), true);
+    assert.equal((await getCashOutById(result.db, orphan))?.status, "sent");
+    assert.equal(listAllProviderLedgerEntriesSync(result.db, providerProfileId).length, 3);
+  } finally {
+    closeDatabase(result);
+  }
+});
+
+test("one deposit outcome per booking, a split records the provider's side, and a bad amount never fails the state change", async () => {
+  const result = openTestDatabase();
+  try {
+    // The reconciler records the release; a chain event naming the same
+    // outcome differently afterwards must not add a second entry.
+    const seed = await seedReconcilable(result);
+    await processEscrowRow(
+      result.db,
+      (await getBookingById(result.db, seed.bookingId)) as BookingRow,
+      seed.providerAddress,
+      PLATFORM_ADDRESS,
+      fakeEscrowRow(seed, { status: "released", balance: "0" }),
+    );
+    assert.equal(await processEvent(result.db, fakeChainEvent({ bookingId: seed.bookingId, eventType: "forfeited" })), "applied");
+    assert.deepEqual(
+      listAllProviderLedgerEntriesSync(result.db, seed.providerProfileId).map((row) => row.kind),
+      ["deposit_released"],
+    );
+
+    // Issue #245: a split decision credits only the provider's side.
+    const split = await seedReconcilable(result);
+    await recordEscrowDisputeResolution(result.db, {
+      bookingId: split.bookingId,
+      contractId: split.contractId,
+      outcome: "split",
+      clientAmount: "6000000",
+      providerAmount: "4000000",
+      txHash: "resolve-split-hash",
+      decidedAt: 1_800_000_000,
+    });
+    await processEscrowRow(
+      result.db,
+      (await getBookingById(result.db, split.bookingId)) as BookingRow,
+      split.providerAddress,
+      PLATFORM_ADDRESS,
+      fakeEscrowRow(
+        split,
+        { status: "disputed", balance: "0" },
+        { dispute: { isDisputed: true, reason: "no-show", resolved: true } },
+      ),
+    );
+    assert.deepEqual(
+      listAllProviderLedgerEntriesSync(result.db, split.providerProfileId).map((row) => [row.kind, row.amount]),
+      [["dispute_split", "4000000"]],
+    );
+
+    // A legacy non-integer amount: the entry is skipped, the write stands.
+    const providerProfileId = await seedProviderProfile(result, { walletAddress: "GLEDGERWALLET6" });
+    const odd = await seedBooking(result, { providerProfileId, depositAmount: "1.5", balanceAmount: "2.5" });
+    assert.equal(await processEvent(result.db, fakeChainEvent({ bookingId: odd, eventType: "released" })), "applied");
+    assert.equal((await getBookingById(result.db, odd))?.escrowState, "released");
+    assert.equal(result.db.transaction((tx) => markBalancePaidPlatformSync(tx, odd, "odd-hash")), true);
+    assert.equal((await getBookingById(result.db, odd))?.balanceState, "paid_platform");
+    assert.equal(recordBalancePaidPlatformLedgerSync(result.db, odd, "odd-hash", 1), false);
+    assert.equal(listAllProviderLedgerEntriesSync(result.db, providerProfileId).length, 0);
   } finally {
     closeDatabase(result);
   }
@@ -397,7 +451,7 @@ function dbTransaction(db: Parameters<typeof writeCashOutFailedSync>[0], fn: (tx
 // Backfill and week totals
 // ---------------------------------------------------------------------------
 
-test("backfill builds entries idempotently, matches week totals and reports unclassifiable bookings", async () => {
+test("backfill builds entries idempotently, sums deposit totals and reports unclassifiable bookings", async () => {
   const result = openTestDatabase();
   try {
     const wallet = "GLEDGERWALLET4";
@@ -461,7 +515,7 @@ test("backfill builds entries idempotently, matches week totals and reports uncl
     const third = await backfillProviderLedger(result.db);
     assert.equal(third.inserted, 0, "a second backfill must be a no-op");
 
-    // Week totals read the ledger: released = 1M delivered + 2M forfeited + 700k legacy;
+    // Deposit totals from the ledger: released = 1M delivered + 2M forfeited + 700k legacy;
     // returned = 3M refunded.
     const totals = await getProviderDepositTotalsFromLedger(
       result.db,

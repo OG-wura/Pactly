@@ -5,10 +5,11 @@
  * must never appear in the client's list.
  */
 import "./testConfigEnv.js";
+import { sessionJwt } from "./helpers.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createApp } from "../src/app.js";
+import { createTestApp } from "./appHelper.js";
 import { issuePactlyJwt } from "../src/auth/challenge.js";
 import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
 import { holdSlot } from "../src/services/booking.js";
@@ -26,7 +27,7 @@ interface ListItem {
 }
 
 async function headers(wallet: string): Promise<Record<string, string>> {
-  return { authorization: `Bearer ${await issuePactlyJwt(wallet)}` };
+  return { authorization: `Bearer ${await sessionJwt(wallet)}` };
 }
 
 test("GET /me/bookings lists two shops' bookings for one client but never a third wallet's", async () => {
@@ -50,7 +51,7 @@ test("GET /me/bookings lists two shops' bookings for one client but never a thir
       FAKE_USDC_DEPS,
     );
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const mine = await app.request("/me/bookings", { headers: await headers(client) });
     assert.equal(mine.status, 200);
     const { bookings } = (await mine.json()) as { bookings: ListItem[] };
@@ -88,7 +89,7 @@ test("an expired, never-funded hold is labelled expired rather than funded", asy
       { now: pastNow, ...FAKE_USDC_DEPS });
     assert.ok(hold.holdExpiresAt < Math.floor(Date.now() / 1000));
 
-    const app = createApp(result.db);
+    const app = createTestApp(result.db);
     const { bookings } = (await (await app.request("/me/bookings", { headers: await headers(client) })).json()) as {
       bookings: ListItem[];
     };

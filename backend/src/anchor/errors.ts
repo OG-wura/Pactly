@@ -84,6 +84,15 @@ export class QuoteMismatchError extends Error {
   }
 }
 
+/** The anchor does not offer SEP-38 firm quotes. The deposit falls back to
+ * the indicative price and the response says so. */
+export class FirmQuoteUnsupportedError extends Error {
+  constructor(message = "The anchor does not offer firm quotes.") {
+    super(message);
+    this.name = "FirmQuoteUnsupportedError";
+  }
+}
+
 /** Story 2.4: the anchor's SEP-12 customer endpoint refused the wallet or
  * returned a status this backend cannot treat as approved. Maps to
  * `502 ANCHOR_KYC_FAILED`. */
@@ -92,6 +101,39 @@ export class AnchorKycError extends Error {
     super(message);
     this.name = "AnchorKycError";
   }
+}
+
+/** Issue #258: the anchor's SEP-12 customer needs identity information
+ * before a local-currency transfer can proceed. Carries the fields the
+ * client must fill (types & descriptions) plus any values already on file,
+ * so the frontend can render a generated form. Maps to `409
+ * ANCHOR_KYC_NEEDS_INFO`. */
+export class Sep12NeedsInfoError extends Error {
+  constructor(readonly fields: Sep12Field[], readonly existing: Record<string, unknown>) {
+    super("The anchor needs identity information before this transfer can proceed.");
+    this.name = "Sep12NeedsInfoError";
+  }
+}
+
+/** Issue #258: a SEP-12 field value failed local validation (bad name,
+ * type, length or choice) and was not forwarded to the anchor. Maps to
+ * `400 INVALID_IDENTITY_FIELDS`. */
+export class Sep12FieldValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "Sep12FieldValidationError";
+  }
+}
+
+/** A single SEP-12 customer field the frontend renders on a generated form. */
+export interface Sep12Field {
+  id: string;
+  type: "text" | "date" | "choice" | "binary";
+  description: string;
+  required: boolean;
+  minLength?: number;
+  maxLength?: number;
+  options?: string[];
 }
 
 /** Story 2.4: the anchor's SEP-6 deposit call (open, poll, or simulate)

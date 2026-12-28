@@ -6,8 +6,9 @@
  * that caused it.
  */
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, gte, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 
+import { systemClock } from "../clock.js";
 import type { DbOrTx } from "./client.js";
 import { providerLedgerEntries, type ProviderLedgerKind } from "./schema.js";
 
@@ -31,7 +32,7 @@ export interface NewProviderLedgerEntry {
 /** Inserts one entry, ignoring a replay of the same `sourceKey`. Returns
  * `true` only when a new row was actually appended. */
 export function appendProviderLedgerEntrySync(db: DbOrTx, entry: NewProviderLedgerEntry): boolean {
-  const now = Math.floor(Date.now() / 1000);
+  const now = systemClock.nowSeconds();
   const result = db
     .insert(providerLedgerEntries)
     .values({
@@ -57,6 +58,26 @@ export function hasProviderLedgerSourceKeySync(db: DbOrTx, sourceKey: string): b
     .select({ id: providerLedgerEntries.id })
     .from(providerLedgerEntries)
     .where(eq(providerLedgerEntries.sourceKey, sourceKey))
+    .get();
+  return row !== undefined;
+}
+
+/** Kinds that settle a booking's deposit. A booking gets at most one. */
+const DEPOSIT_OUTCOME_KINDS: ProviderLedgerKind[] = [
+  "deposit_released",
+  "deposit_forfeited",
+  "deposit_refunded",
+  "dispute_split",
+];
+
+/** Whether a booking's deposit outcome is already on the ledger, so a second
+ * source observing the same outcome under a different name (a chain event
+ * after the reconciler, or the reverse) never appends a second entry. */
+export function hasDepositOutcomeEntrySync(db: DbOrTx, bookingId: string): boolean {
+  const row = db
+    .select({ id: providerLedgerEntries.id })
+    .from(providerLedgerEntries)
+    .where(and(eq(providerLedgerEntries.bookingId, bookingId), inArray(providerLedgerEntries.kind, DEPOSIT_OUTCOME_KINDS)))
     .get();
   return row !== undefined;
 }

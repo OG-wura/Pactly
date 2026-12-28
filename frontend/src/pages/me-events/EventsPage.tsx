@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useSession } from "../../session/SessionProvider";
 import { Link } from "react-router";
 import { CalendarIcon } from "@phosphor-icons/react";
 
@@ -8,7 +9,7 @@ import { PageMasthead } from "../../components/PageMasthead";
 import { shortenStellarId } from "../../lib/stellar";
 import { formatSlotDay, formatSlotTime } from "../../lib/time";
 import { SignInPanel } from "../../components/SignInPanel";
-import { getSession, signOut, type Session } from "../../wallet";
+import { type Session } from "../../wallet";
 import type { EscrowEvent } from "../../api/types";
 
 const EVENT_LABEL: Record<EscrowEvent["type"], string> = {
@@ -16,17 +17,12 @@ const EVENT_LABEL: Record<EscrowEvent["type"], string> = {
   release: "Deposit released",
   dispute: "Dispute opened",
   resolve: "Dispute resolved",
+  "deposit-received": "Deposit received",
 };
 
 
 export function EventsPage() {
-  const [session, setSession] = useState<Session | undefined>(() => {
-    try {
-      return getSession();
-    } catch {
-      return undefined;
-    }
-  });
+  const { session, setSession, signOut } = useSession();
   const [sessionExpired, setSessionExpired] = useState(false);
 
   const eventsQuery = useMyEvents(session);
@@ -61,7 +57,7 @@ export function EventsPage() {
             <p>Your session ended. Sign in again to continue.</p>
           </div>
         )}
-        <SignInPanel onSignedIn={handleSignedIn} onRateLimited={(waitMs) => setError(`Too many failed sign-in attempts. Please wait ${Math.ceil(waitMs / 1000)} second${Math.ceil(waitMs / 1000) !== 1 ? "s" : ""} before trying again.`)} />
+        <SignInPanel onSignedIn={handleSignedIn} />
       </div>
     );
   }
@@ -94,7 +90,7 @@ export function EventsPage() {
     );
   }
 
-  const events = eventsQuery.data?.events ?? [];
+  const events = eventsQuery.items;
 
   return (
     <div className="page">
@@ -138,6 +134,19 @@ export function EventsPage() {
               </div>
             </article>
           ))}
+        </div>
+      )}
+
+      {eventsQuery.hasNextPage && (
+        <div style={{ marginTop: "var(--space-6)", display: "flex", justifyContent: "center" }}>
+          <button
+            type="button"
+            className="button-ghost"
+            disabled={eventsQuery.isFetchingNextPage}
+            onClick={() => void eventsQuery.fetchNextPage()}
+          >
+            {eventsQuery.isFetchingNextPage ? "Loading more…" : "Load more"}
+          </button>
         </div>
       )}
     </div>
