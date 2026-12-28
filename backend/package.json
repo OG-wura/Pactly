@@ -25,7 +25,9 @@
     "bench:queries": "tsx scripts/bench-queries.ts",
     "ledger:backfill": "tsx src/seed/backfillLedger.ts",
     "reindex": "tsx src/chain/reindex.ts",
-    "search:rebuild": "tsx src/tools/rebuildSearch.ts"
+    "search:rebuild": "tsx src/tools/rebuildSearch.ts",
+    "openapi": "tsx scripts/generateOpenApi.ts",
+    "openapi:check": "tsx scripts/generateOpenApi.ts --check"
   },
   "dependencies": {
     "@hono/node-server": "2.1.1",
