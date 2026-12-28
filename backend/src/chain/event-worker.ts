@@ -9,12 +9,17 @@
  * `(booking_id, event_type)`), then advance the cursor -- so a restart
  * resumes from where it left off rather than from the first ledger.
  */
+import { systemClock, type Clock } from "../clock.js";
+import { logger } from "../observability/logger.js";
 import { getCursor, setCursor } from "../db/cursor.js";
 import { getBookingById, recordVerifiedSessionCountedSync, updateEscrowStateSync } from "../db/bookings.js";
-import { insertProcessedEventIfNewSync } from "../db/processedEvents.js";
+import { insertChainEventAnomalyIfNewSync, insertProcessedEventIfNewSync } from "../db/processedEvents.js";
+import { appendAuditEntrySync, auditedTransaction } from "../db/auditLog.js";
 import type { Db, DbOrTx } from "../db/client.js";
 import type { EscrowState } from "../db/schema.js";
-import type { ChainEvent, EventName, FetchEvents } from "./events.js";
+import type { ChainEvent, ChainEventAnomaly, EventName, FetchEvents } from "./events.js";
+import { matchWaitlistForBookingSlotSync } from "../services/waitlist.js";
+import { safeLedgerWriteSync, writeDepositLedgerForChainEventSync } from "../services/providerLedger.js";
 
 /**
  * `released` and `forfeited` both end with the professional paid, so both
@@ -23,17 +28,36 @@ import type { ChainEvent, EventName, FetchEvents } from "./events.js";
  * verified-session counter (on `released` alone) and provider-cancellation
  * counter (on `cancelled` alone) can later tell them apart (AD-4).
  */
-export function escrowStateForEvent(eventType: EventName): EscrowState {
+export function escrowStateForEvent(eventType: EventName, amount = "0"): EscrowState {
   switch (eventType) {
     case "locked":
+    case "dispute_opened":
+    case "dispute_withdrawn":
       return "locked";
+    case "dispute_resolved":
+      return amount === "0" ? "refunded" : "released";
     case "released":
     case "forfeited":
       return "released";
     case "refunded":
     case "cancelled":
       return "refunded";
+    default:
+      return assertNever(eventType);
   }
+}
+
+function assertNever(value: never): never {
+  throw new Error(`Unhandled escrow event: ${String(value)}`);
+}
+
+/** Prefer the structured payload's resulting state when the decoder supplied
+ * one; fall back to the event name for the original single-value layout. */
+export function escrowStateForChainEvent(event: ChainEvent): EscrowState {
+  if (event.state === "locked" || event.state === "released" || event.state === "refunded") {
+    return event.state;
+  }
+  return escrowStateForEvent(event.eventType, event.amount);
 }
 
 export type ProcessEventOutcome = "applied" | "duplicate" | "anomaly";
@@ -43,6 +67,7 @@ export interface ProcessEventDeps {
    * insert and the escrow-state write (see event-worker.test.ts's atomic
    * transaction test); the real writer is always {@link updateEscrowStateSync}. */
   updateEscrowState?: (tx: DbOrTx, bookingId: string, escrowState: EscrowState) => void;
+  clock?: Clock;
 }
 
 /** Applies one event, at most once. Returns which of the three I/O-matrix
@@ -64,12 +89,14 @@ export async function processEvent(
   deps: ProcessEventDeps = {},
 ): Promise<ProcessEventOutcome> {
   const updateEscrowState = deps.updateEscrowState ?? updateEscrowStateSync;
+  const clock = deps.clock ?? systemClock;
   const booking = await getBookingById(db, event.bookingId);
 
   // Synchronous throughout, per better-sqlite3's transaction contract: an
   // `await` inside this callback would let the driver COMMIT before the
   // awaited write actually ran.
-  const isNew = db.transaction((tx) => {
+  const isNew = auditedTransaction(db, (tx) => {
+    const nowMs = clock.nowMs();
     const inserted = insertProcessedEventIfNewSync(tx, {
       bookingId: event.bookingId,
       eventType: event.eventType,
@@ -77,17 +104,33 @@ export async function processEvent(
       ledger: event.ledger,
       eventId: event.id,
       isAnomaly: booking === undefined,
-      processedAt: Date.now(),
+      processedAt: nowMs,
     });
     if (inserted && booking) {
-      updateEscrowState(tx, event.bookingId, escrowStateForEvent(event.eventType));
+      updateEscrowState(tx, event.bookingId, escrowStateForChainEvent(event));
       // Issue #2: only a genuine `released` event counts as a verified
       // session -- `forfeited` (also mapped to `released`) is a no-show
       // outcome, not a completed appointment. The booking-level marker keeps
       // a replay or a second reconciler from counting it twice.
       if (event.eventType === "released") {
-        recordVerifiedSessionCountedSync(tx, event.bookingId, booking.providerProfileId, Math.floor(Date.now() / 1000));
+        recordVerifiedSessionCountedSync(tx, event.bookingId, booking.providerProfileId, clock.nowSeconds());
       }
+      // Issue #355: the money movement's ledger entry commits in the same
+      // transaction as the escrow-state write and the dedupe insert, so a
+      // replay writes neither and a crash writes neither.
+      safeLedgerWriteSync(`booking ${event.bookingId} chain.${event.eventType}`, () =>
+        writeDepositLedgerForChainEventSync(tx, booking, event.eventType, clock.nowSeconds()),
+      );
+    }
+    if (inserted) {
+      appendAuditEntrySync(tx, {
+        actorWallet: null,
+        role: "system",
+        action: `chain.${event.eventType}`,
+        target: { type: "booking", id: event.bookingId },
+        detail: { amount: event.amount.toString(), ledgerSeq: String(event.ledger) },
+        createdAt: nowMs,
+      });
     }
     return inserted;
   });
@@ -96,6 +139,11 @@ export async function processEvent(
     // Replay of an already-processed (booking_id, event_type) pair:
     // nothing changes, including the booking row untouched below.
     return "duplicate";
+  }
+  if (booking && escrowStateForEvent(event.eventType) === "refunded") {
+    // Issue #265: a cancelled/refunded booking frees its slot; offer it to
+    // the waitlist before it returns to general sale.
+    matchWaitlistForBookingSlotSync(db, event.bookingId);
   }
   if (!booking) {
     // Recorded above (so a later reconciliation can find it), but no
@@ -110,13 +158,26 @@ export async function processEvent(
 }
 
 function defaultLog(message: string): void {
-  console.error(message);
+  logger.warn(message);
 }
 
 export interface EventWorkerDeps {
   db: Db;
   fetchEvents: FetchEvents;
   log?: (message: string) => void;
+  clock?: Clock;
+}
+
+function recordAnomaly(db: Db, anomaly: ChainEventAnomaly, log: (message: string) => void, clock: Clock): boolean {
+  const inserted = insertChainEventAnomalyIfNewSync(db, {
+    eventId: anomaly.id,
+    ledger: anomaly.ledger,
+    reason: anomaly.reason,
+    ...(anomaly.bookingId ? { bookingId: anomaly.bookingId } : {}),
+    firstSeenAt: clock.nowMs(),
+  });
+  if (inserted) log(`[event-worker] anomaly: ${anomaly.reason} event at ledger ${anomaly.ledger} (event id ${anomaly.id})`);
+  return inserted;
 }
 
 export interface RunEventWorkerResult {
@@ -132,19 +193,20 @@ export interface RunEventWorkerResult {
  * a real temporary database. */
 export async function runEventWorkerOnce(deps: EventWorkerDeps): Promise<RunEventWorkerResult> {
   const { db, fetchEvents, log = defaultLog } = deps;
+  const clock = deps.clock ?? systemClock;
   const cursor = await getCursor(db);
-  const { events, cursor: nextCursor } = await fetchEvents(cursor);
+  const { events, anomalies: decodeAnomalies = [], cursor: nextCursor } = await fetchEvents(cursor);
 
   let applied = 0;
   let duplicates = 0;
-  let anomalies = 0;
+  let anomalies = decodeAnomalies.reduce((count, anomaly) => count + (recordAnomaly(db, anomaly, log, clock) ? 1 : 0), 0);
   for (const event of events) {
-    const outcome = await processEvent(db, event, log);
+    const outcome = await processEvent(db, event, log, { clock });
     if (outcome === "applied") applied += 1;
     else if (outcome === "duplicate") duplicates += 1;
     else anomalies += 1;
   }
 
-  await setCursor(db, nextCursor);
+  await setCursor(db, nextCursor, clock.nowMs());
   return { applied, duplicates, anomalies, cursor: nextCursor };
 }

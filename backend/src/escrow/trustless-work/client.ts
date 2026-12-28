@@ -54,6 +54,7 @@ import {
 } from "@trustless-work/escrow-js";
 
 import { config } from "../../config.js";
+import { outboundFetchForLibrary } from "../../http/outbound.js";
 import type {
   ApproveEscrowInput,
   CompleteEscrowInput,
@@ -67,7 +68,14 @@ import type {
   SubmitTransactionResult,
   UnsignedTransaction,
 } from "../interface.js";
-import { EscrowConfigError, translateTrustlessWorkError } from "./errors.js";
+import { EscrowApiError, EscrowConfigError, EscrowRequestError, translateTrustlessWorkError } from "./errors.js";
+import {
+  admitTrustlessWorkCall,
+  getTrustlessWorkCircuitRuntime,
+  recordTrustlessWorkAuthFailure,
+  recordTrustlessWorkFailure,
+  recordTrustlessWorkSuccess,
+} from "./circuit.js";
 
 /** Every escrow this adapter builds is single-release (see this module's
  * own top doc comment). */
@@ -83,6 +91,7 @@ export interface EscrowCallDeps {
   apiKey: string;
   platformId: string;
   platformAddress: string;
+  timeoutMs: number;
   deployEscrow: (
     payload: DeploySingleReleaseEscrowPayload,
     attribution?: AttributionHeaders,
@@ -107,6 +116,7 @@ function defaultDeps(overrides: Partial<EscrowCallDeps>): EscrowCallDeps {
   const apiKey = overrides.apiKey ?? config.trustlessWorkApiKey;
   const platformId = overrides.platformId ?? config.trustlessWorkPlatformId;
   const platformAddress = overrides.platformAddress ?? config.trustlessWorkPlatformAddress;
+  const timeoutMs = overrides.timeoutMs ?? config.outboundMaxRequestTimeoutMs;
 
   // Constructed lazily, and only once: a caller who overrides every stage
   // it exercises (every unit test) never causes this to be built, let
@@ -125,7 +135,12 @@ function defaultDeps(overrides: Partial<EscrowCallDeps>): EscrowCallDeps {
           "(see .env.example) -- refused up front rather than sent as a blank credential.",
       );
     }
-    client ??= new TrustlessWorkClient({ baseURL: apiUrl, apiKey });
+    client ??= new TrustlessWorkClient({
+      baseURL: apiUrl,
+      apiKey,
+      timeoutMs,
+      fetch: outboundFetchForLibrary(timeoutMs),
+    });
     return client;
   };
 
@@ -134,6 +149,7 @@ function defaultDeps(overrides: Partial<EscrowCallDeps>): EscrowCallDeps {
     apiKey,
     platformId,
     platformAddress,
+    timeoutMs,
     deployEscrow:
       overrides.deployEscrow ??
       ((payload, attribution) => getClient().rest.deployEscrow(payload, ESCROW_TYPE, attribution)),
@@ -149,19 +165,95 @@ function defaultDeps(overrides: Partial<EscrowCallDeps>): EscrowCallDeps {
   };
 }
 
+export interface TrustlessWorkCallOptions {
+  /** Idempotent reads may be retried; builds and submit must not. */
+  idempotentRead?: boolean;
+  timeoutMs?: number;
+  readRetries?: number;
+  retryDelayMs?: number;
+}
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function withTimeout<T>(fn: () => Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      fn(),
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new EscrowRequestError(`Trustless Work call timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function isAuthFailure(error: unknown): boolean {
+  return error instanceof EscrowApiError && error.status === 401;
+}
+
+function isRetryableReadFailure(error: unknown): boolean {
+  if (error instanceof EscrowApiError) {
+    return error.status === 429 || (error.status !== undefined && error.status >= 500);
+  }
+  return error instanceof EscrowRequestError;
+}
+
 /** Runs `fn`, translating whatever it throws into one of `errors.ts`'s
  * typed errors -- the one place every adapter function funnels its network
  * call through, per AD-8. An error this module already typed (an
  * {@link EscrowConfigError} the lazily-constructed client seam throws
  * before ever reaching the network, most notably) passes through
- * unchanged rather than being re-wrapped as a generic request failure. */
-export async function callTrustlessWork<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn();
-  } catch (error) {
-    if (error instanceof EscrowConfigError) throw error;
-    throw translateTrustlessWorkError(error);
+ * unchanged rather than being re-wrapped as a generic request failure.
+ *
+ * Every call is bounded by a timeout. Idempotent reads retry a bounded
+ * number of times; submit and build calls never retry. Availability
+ * failures feed the circuit breaker; a 401 does not. */
+export async function callTrustlessWork<T>(fn: () => Promise<T>, options: TrustlessWorkCallOptions = {}): Promise<T> {
+  await admitTrustlessWorkCall();
+  const runtime = getTrustlessWorkCircuitRuntime();
+  const timeoutMs = options.timeoutMs ?? runtime.timeoutMs;
+  const retries = options.idempotentRead ? (options.readRetries ?? runtime.readRetries) : 0;
+  const retryDelayMs = options.retryDelayMs ?? runtime.retryDelayMs;
+  const attempts = retries + 1;
+
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const result = await withTimeout(fn, timeoutMs);
+      await recordTrustlessWorkSuccess();
+      return result;
+    } catch (error) {
+      if (error instanceof EscrowConfigError) {
+        // Not an outage, but a half-open probe claimed above must be released.
+        await recordTrustlessWorkAuthFailure();
+        throw error;
+      }
+      const translated =
+        error instanceof EscrowApiError || error instanceof EscrowRequestError || error instanceof EscrowConfigError
+          ? error
+          : translateTrustlessWorkError(error);
+      lastError = translated;
+      if (isAuthFailure(translated)) {
+        await recordTrustlessWorkAuthFailure();
+        throw translated;
+      }
+      const canRetry = options.idempotentRead === true && attempt < attempts && isRetryableReadFailure(translated);
+      if (canRetry) {
+        await sleep(retryDelayMs);
+        continue;
+      }
+      await recordTrustlessWorkFailure();
+      throw translated;
+    }
   }
+  throw lastError;
 }
 
 /** An integer string in the asset's smallest unit (AD-7) -- never a float.

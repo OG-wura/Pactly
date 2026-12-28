@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useSession } from "../../session/SessionProvider";
 import { Link } from "react-router";
 import { StorefrontIcon } from "@phosphor-icons/react";
 
@@ -10,8 +11,7 @@ import { TryAmount } from "../../components/TryAmount";
 import { formatSessionFormat } from "../../lib/sessionFormat";
 import { shortenStellarId } from "../../lib/stellar";
 import { SignInPanel } from "../../components/SignInPanel";
-import { useRateLimit } from "../../hooks/useRateLimit";
-import { getSession, signOut, type Session } from "../../wallet";
+import { type Session } from "../../wallet";
 
 const MAX_ADMIN_NOTE = 1000;
 
@@ -197,7 +197,7 @@ function ApplicationRow({
  * an admin (`404 NOT_ADMIN`).
  */
 export function ApplicationsPage() {
-  const [session, setSession] = useState<Session | undefined>(() => getSession());
+  const { session, setSession, signOut } = useSession();
   const [sessionExpired, setSessionExpired] = useState(false);
 
   const applicationsQuery = useAdminApplications(session);
@@ -254,7 +254,7 @@ export function ApplicationsPage() {
             <p>Your session ended. Sign in again to continue.</p>
           </div>
         )}
-        <SignInPanel onSignedIn={handleSignedIn} onRateLimited={(waitMs) => setError(`Too many failed sign-in attempts. Please wait ${Math.ceil(waitMs / 1000)} second${Math.ceil(waitMs / 1000) !== 1 ? "s" : ""} before trying again.`)} />
+        <SignInPanel onSignedIn={handleSignedIn} />
       </div>
     );
   }
@@ -283,7 +283,7 @@ export function ApplicationsPage() {
     );
   }
 
-  const applications = applicationsQuery.data?.applications ?? [];
+  const applications = applicationsQuery.items;
 
   return (
     <div className="page">
@@ -304,6 +304,19 @@ export function ApplicationsPage() {
               onUnauthorized={handleUnauthorized}
             />
           ))}
+        </div>
+      )}
+
+      {applicationsQuery.hasNextPage && (
+        <div style={{ marginTop: "var(--space-6)", display: "flex", justifyContent: "center" }}>
+          <button
+            type="button"
+            className="button-ghost"
+            disabled={applicationsQuery.isFetchingNextPage}
+            onClick={() => void applicationsQuery.fetchNextPage()}
+          >
+            {applicationsQuery.isFetchingNextPage ? "Loading more…" : "Load more"}
+          </button>
         </div>
       )}
     </div>

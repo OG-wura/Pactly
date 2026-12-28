@@ -1,5 +1,5 @@
-import type { BookingView } from "../api/types";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useAnnouncer } from "./Announcer";
 
 import { ApiError } from "../api/client";
 import { correctInPersonBalance } from "../api/hooks";
@@ -10,7 +10,7 @@ import { displayAnswer, isBlankAnswer } from "../lib/intakeAnswers";
 
 export interface ProviderBookingExtrasProps {
   bookingId: string;
-  escrowState: BookingView["escrowState"];
+  escrowState: "locked" | "released" | "refunded" | null;
   intakeAnswers: IntakeAnswer[];
   inPersonBalance: InPersonBalance | null;
   session: Session;
@@ -84,6 +84,10 @@ function InPersonBalanceRow({
   const [value, setValue] = useState(() => smallestUnitToDecimalInput(inPersonBalance.amount.amount));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  const { announce } = useAnnouncer();
+  useEffect(() => {
+    if (error) announce(error, "assertive");
+  }, [error, announce]);
 
   async function handleSubmit(): Promise<void> {
     const amount = parseDecimalToSmallestUnit(value);
@@ -152,7 +156,7 @@ function InPersonBalanceRow({
         </form>
       )}
       {error && (
-        <p className="escrow-lane__notice escrow-lane__notice--alert" role="alert">
+        <p className="escrow-lane__notice escrow-lane__notice--alert" data-notice="alert">
           {error}
         </p>
       )}
