@@ -1,12 +1,12 @@
 export interface paths {
-    "/openapi.json": {
+    "/embed/{id}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: operations["getOpenapi.json"];
+        get: operations["getEmbedById"];
         put?: never;
         post?: never;
         delete?: never;
@@ -15,32 +15,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/bookings/{id}/review": {
+    "/seo/provider/{id}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["getSeoProviderById"];
         put?: never;
-        post: operations["postBookingsByIdReview"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/providers/{id}/waitlist": {
+    "/seo/sitemap.xml": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["getSeoSitemap.xml"];
         put?: never;
-        post: operations["postProvidersByIdWaitlist"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/seo/robots.txt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getSeoRobots.txt"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -55,6 +71,54 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getHealth"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getReady"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getReadiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMetrics"];
         put?: never;
         post?: never;
         delete?: never;
@@ -159,6 +223,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/passkey-kit/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAuthPasskeyKitConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/passkey-kit/submit": {
         parameters: {
             query?: never;
@@ -175,7 +255,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/auth/passkey-kit/session": {
+    "/auth/passkey-kit/session/options": {
         parameters: {
             query?: never;
             header?: never;
@@ -184,8 +264,88 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["postAuthPasskeyKitSession"];
+        post: operations["postAuthPasskeyKitSessionOptions"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/passkey-kit/session/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postAuthPasskeyKitSessionVerify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/renew": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postAuthRenew"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/sign-out": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postAuthSignOut"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMeSessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/sessions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["deleteMeSessionsById"];
         options?: never;
         head?: never;
         patch?: never;
@@ -223,6 +383,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/me/provider/embed-origins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMeProviderEmbedOrigins"];
+        put?: never;
+        post: operations["postMeProviderEmbedOrigins"];
+        delete: operations["deleteMeProviderEmbedOrigins"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/me/account": {
         parameters: {
             query?: never;
@@ -233,6 +409,38 @@ export interface paths {
         get: operations["getMeAccount"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/account/return": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postMeAccountReturn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/account/return/{id}/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postMeAccountReturnByIdSubmit"];
         delete?: never;
         options?: never;
         head?: never;
@@ -423,6 +631,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getMeProviderDepositWeekTotals"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/provider/ledger": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMeProviderLedger"];
         put?: never;
         post?: never;
         delete?: never;
@@ -639,6 +863,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/bookings/series/hold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postBookingsSeriesHold"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/bookings/series/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getBookingsSeriesById"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/bookings/series/{id}/lock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postBookingsSeriesByIdLock"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/bookings/{id}/reschedule": {
         parameters: {
             query?: never;
@@ -729,6 +1001,54 @@ export interface paths {
         get: operations["getBookingsById"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/bookings/{id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postBookingsByIdReview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/reviews/{id}/reply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postReviewsByIdReply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/reviews/{id}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postReviewsByIdReport"];
         delete?: never;
         options?: never;
         head?: never;
@@ -831,6 +1151,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/bookings/{id}/deposit/local/interactive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postBookingsByIdDepositLocalInteractive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/bookings/{id}/deposit/local/retry": {
         parameters: {
             query?: never;
@@ -879,6 +1215,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/bookings/{id}/deposit/local/identity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getBookingsByIdDepositLocalIdentity"];
+        put?: never;
+        post: operations["postBookingsByIdDepositLocalIdentity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/me/bookings": {
         parameters: {
             query?: never;
@@ -911,6 +1263,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/me/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMeStream"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/bookings/{id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getBookingsByIdStream"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/notifications/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMeNotificationsPreferences"];
+        put: operations["putMeNotificationsPreferences"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/notification-preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMeNotificationPreferences"];
+        put: operations["putMeNotificationPreferences"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/notifications/unsubscribe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getNotificationsUnsubscribe"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/me/provider/bookings/export": {
         parameters: {
             query?: never;
@@ -919,6 +1351,70 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getMeProviderBookingsExport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/provider/staff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMeProviderStaff"];
+        put?: never;
+        post: operations["postMeProviderStaff"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/provider/staff/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["patchMeProviderStaffById"];
+        trace?: never;
+    };
+    "/me/provider/staff/{id}/availability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["putMeProviderStaffByIdAvailability"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/staff/bookings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMeStaffBookings"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1023,6 +1519,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/me/provider/cash-out/identity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMeProviderCashOutIdentity"];
+        put?: never;
+        post: operations["postMeProviderCashOutIdentity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/me/provider/cash-out/{id}/submit": {
         parameters: {
             query?: never;
@@ -1039,6 +1551,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/me/provider/cash-out/{id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postMeProviderCashOutByIdResume"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/provider/cash-out/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postMeProviderCashOutByIdCancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/me/provider/cash-out/{id}": {
         parameters: {
             query?: never;
@@ -1049,6 +1593,38 @@ export interface paths {
         get: operations["getMeProviderCashOutById"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/provider/cash-out/{id}/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postMeProviderCashOutByIdReconcile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/provider/cash-out/{id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postMeProviderCashOutByIdCheck"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1167,6 +1743,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/escrow-anomalies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAdminEscrowAnomalies"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/escrow-anomalies/{id}/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postAdminEscrowAnomaliesByIdAcknowledge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/bookings/conflicts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAdminBookingsConflicts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/applications": {
         parameters: {
             query?: never;
@@ -1191,6 +1815,166 @@ export interface paths {
             cookie?: never;
         };
         get: operations["getAdminAudit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAdminOperations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/operations/bookings/{id}/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postAdminOperationsBookingsByIdReconcile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/operations/bookings/{id}/recheck-submission": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postAdminOperationsBookingsByIdRecheckSubmission"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/operations/bookings/{id}/release-hold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postAdminOperationsBookingsByIdReleaseHold"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/operations/anomalies/{id}/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postAdminOperationsAnomaliesByIdAcknowledge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/balance-payments/duplicates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAdminBalancePaymentsDuplicates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/audit/head": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAdminAuditHead"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/bookings/{id}/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAdminBookingsByIdAudit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/bookings/{id}/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getBookingsByIdAudit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAdminJobs"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1225,6 +2009,54 @@ export interface paths {
         get?: never;
         put: operations["putAdminApplicationsByIdNote"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/review-reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAdminReviewReports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/reviews/{id}/hide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postAdminReviewsByIdHide"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/reviews/{id}/unhide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postAdminReviewsByIdUnhide"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1279,6 +2111,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/bookings/{id}/balance/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postBookingsByIdBalanceReconcile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/bookings/{id}/balance/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postBookingsByIdBalanceCheck"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/bookings/{id}/balance/submit": {
         parameters: {
             query?: never;
@@ -1289,6 +2153,54 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["postBookingsByIdBalanceSubmit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/bookings/{id}/balance/swap": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postBookingsByIdBalanceSwap"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/bookings/{id}/balance/swap/convertible-assets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getBookingsByIdBalanceSwapConvertibleAssets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/bookings/{id}/balance/swap/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postBookingsByIdBalanceSwapSubmit"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1503,17 +2415,202 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/providers/{id}/waitlist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getProvidersByIdWaitlist"];
+        put?: never;
+        post: operations["postProvidersByIdWaitlist"];
+        delete: operations["deleteProvidersByIdWaitlist"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/waitlist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMeWaitlist"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/provider/waitlist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMeProviderWaitlist"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/bookings/{id}/personal-data": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["deleteBookingsByIdPersonalData"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/email/verification": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postMeEmailVerification"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/email/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getEmailVerify"];
+        put?: never;
+        post: operations["postEmailVerify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/email/unsubscribe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getEmailUnsubscribe"];
+        put?: never;
+        post: operations["postEmailUnsubscribe"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhooks/email": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postWebhooksEmail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhooks/email/bounce": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postWebhooksEmailBounce"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/webhooks/email/complaint": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postWebhooksEmailComplaint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/email/notices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getMeEmailNotices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/me/email/notices/{id}/ack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postMeEmailNoticesByIdAck"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        ProviderReviewRow: {
-            id: string;
-            bookingId: string;
-            rating: number;
-            comment: string;
-            createdAt: number;
-        };
         RegistrationOptionsResult: {
             registrationId: string;
             options: {
@@ -1557,16 +2654,16 @@ export interface components {
                             first: {
                                 byteLength: number;
                                 /** @constant */
-                                "__@toStringTag@1029": "ArrayBuffer";
+                                "__@toStringTag@843": "ArrayBuffer";
                             } | {
                                 buffer: {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "ArrayBuffer";
+                                    "__@toStringTag@843": "ArrayBuffer";
                                 } | {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "SharedArrayBuffer";
+                                    "__@toStringTag@843": "SharedArrayBuffer";
                                 };
                                 byteLength: number;
                                 byteOffset: number;
@@ -1574,16 +2671,16 @@ export interface components {
                             second?: {
                                 byteLength: number;
                                 /** @constant */
-                                "__@toStringTag@1029": "ArrayBuffer";
+                                "__@toStringTag@843": "ArrayBuffer";
                             } | {
                                 buffer: {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "ArrayBuffer";
+                                    "__@toStringTag@843": "ArrayBuffer";
                                 } | {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "SharedArrayBuffer";
+                                    "__@toStringTag@843": "SharedArrayBuffer";
                                 };
                                 byteLength: number;
                                 byteOffset: number;
@@ -1594,16 +2691,16 @@ export interface components {
                                 first: {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "ArrayBuffer";
+                                    "__@toStringTag@843": "ArrayBuffer";
                                 } | {
                                     buffer: {
                                         byteLength: number;
                                         /** @constant */
-                                        "__@toStringTag@1029": "ArrayBuffer";
+                                        "__@toStringTag@843": "ArrayBuffer";
                                     } | {
                                         byteLength: number;
                                         /** @constant */
-                                        "__@toStringTag@1029": "SharedArrayBuffer";
+                                        "__@toStringTag@843": "SharedArrayBuffer";
                                     };
                                     byteLength: number;
                                     byteOffset: number;
@@ -1611,16 +2708,16 @@ export interface components {
                                 second?: {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "ArrayBuffer";
+                                    "__@toStringTag@843": "ArrayBuffer";
                                 } | {
                                     buffer: {
                                         byteLength: number;
                                         /** @constant */
-                                        "__@toStringTag@1029": "ArrayBuffer";
+                                        "__@toStringTag@843": "ArrayBuffer";
                                     } | {
                                         byteLength: number;
                                         /** @constant */
-                                        "__@toStringTag@1029": "SharedArrayBuffer";
+                                        "__@toStringTag@843": "SharedArrayBuffer";
                                     };
                                     byteLength: number;
                                     byteOffset: number;
@@ -1630,10 +2727,6 @@ export interface components {
                     };
                 };
             };
-        };
-        PasskeySession: {
-            token: string;
-            walletAddress: string;
         };
         LoginOptionsResult: {
             loginId: string;
@@ -1658,16 +2751,16 @@ export interface components {
                             first: {
                                 byteLength: number;
                                 /** @constant */
-                                "__@toStringTag@1029": "ArrayBuffer";
+                                "__@toStringTag@843": "ArrayBuffer";
                             } | {
                                 buffer: {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "ArrayBuffer";
+                                    "__@toStringTag@843": "ArrayBuffer";
                                 } | {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "SharedArrayBuffer";
+                                    "__@toStringTag@843": "SharedArrayBuffer";
                                 };
                                 byteLength: number;
                                 byteOffset: number;
@@ -1675,16 +2768,16 @@ export interface components {
                             second?: {
                                 byteLength: number;
                                 /** @constant */
-                                "__@toStringTag@1029": "ArrayBuffer";
+                                "__@toStringTag@843": "ArrayBuffer";
                             } | {
                                 buffer: {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "ArrayBuffer";
+                                    "__@toStringTag@843": "ArrayBuffer";
                                 } | {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "SharedArrayBuffer";
+                                    "__@toStringTag@843": "SharedArrayBuffer";
                                 };
                                 byteLength: number;
                                 byteOffset: number;
@@ -1695,16 +2788,16 @@ export interface components {
                                 first: {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "ArrayBuffer";
+                                    "__@toStringTag@843": "ArrayBuffer";
                                 } | {
                                     buffer: {
                                         byteLength: number;
                                         /** @constant */
-                                        "__@toStringTag@1029": "ArrayBuffer";
+                                        "__@toStringTag@843": "ArrayBuffer";
                                     } | {
                                         byteLength: number;
                                         /** @constant */
-                                        "__@toStringTag@1029": "SharedArrayBuffer";
+                                        "__@toStringTag@843": "SharedArrayBuffer";
                                     };
                                     byteLength: number;
                                     byteOffset: number;
@@ -1712,16 +2805,16 @@ export interface components {
                                 second?: {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "ArrayBuffer";
+                                    "__@toStringTag@843": "ArrayBuffer";
                                 } | {
                                     buffer: {
                                         byteLength: number;
                                         /** @constant */
-                                        "__@toStringTag@1029": "ArrayBuffer";
+                                        "__@toStringTag@843": "ArrayBuffer";
                                     } | {
                                         byteLength: number;
                                         /** @constant */
-                                        "__@toStringTag@1029": "SharedArrayBuffer";
+                                        "__@toStringTag@843": "SharedArrayBuffer";
                                     };
                                     byteLength: number;
                                     byteOffset: number;
@@ -1732,10 +2825,13 @@ export interface components {
                 };
             };
         };
-        PasskeyKitSession: {
-            token: string;
-            walletAddress: string;
-            contractId: string;
+        SessionView: {
+            id: string;
+            device: string;
+            createdAt: number;
+            lastSeenAt: number;
+            revokedAt: null | number;
+            current: boolean;
         };
         MoneyAssertionOptionsResult: {
             assertionId: string;
@@ -1760,16 +2856,16 @@ export interface components {
                             first: {
                                 byteLength: number;
                                 /** @constant */
-                                "__@toStringTag@1029": "ArrayBuffer";
+                                "__@toStringTag@843": "ArrayBuffer";
                             } | {
                                 buffer: {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "ArrayBuffer";
+                                    "__@toStringTag@843": "ArrayBuffer";
                                 } | {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "SharedArrayBuffer";
+                                    "__@toStringTag@843": "SharedArrayBuffer";
                                 };
                                 byteLength: number;
                                 byteOffset: number;
@@ -1777,16 +2873,16 @@ export interface components {
                             second?: {
                                 byteLength: number;
                                 /** @constant */
-                                "__@toStringTag@1029": "ArrayBuffer";
+                                "__@toStringTag@843": "ArrayBuffer";
                             } | {
                                 buffer: {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "ArrayBuffer";
+                                    "__@toStringTag@843": "ArrayBuffer";
                                 } | {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "SharedArrayBuffer";
+                                    "__@toStringTag@843": "SharedArrayBuffer";
                                 };
                                 byteLength: number;
                                 byteOffset: number;
@@ -1797,16 +2893,16 @@ export interface components {
                                 first: {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "ArrayBuffer";
+                                    "__@toStringTag@843": "ArrayBuffer";
                                 } | {
                                     buffer: {
                                         byteLength: number;
                                         /** @constant */
-                                        "__@toStringTag@1029": "ArrayBuffer";
+                                        "__@toStringTag@843": "ArrayBuffer";
                                     } | {
                                         byteLength: number;
                                         /** @constant */
-                                        "__@toStringTag@1029": "SharedArrayBuffer";
+                                        "__@toStringTag@843": "SharedArrayBuffer";
                                     };
                                     byteLength: number;
                                     byteOffset: number;
@@ -1814,16 +2910,16 @@ export interface components {
                                 second?: {
                                     byteLength: number;
                                     /** @constant */
-                                    "__@toStringTag@1029": "ArrayBuffer";
+                                    "__@toStringTag@843": "ArrayBuffer";
                                 } | {
                                     buffer: {
                                         byteLength: number;
                                         /** @constant */
-                                        "__@toStringTag@1029": "ArrayBuffer";
+                                        "__@toStringTag@843": "ArrayBuffer";
                                     } | {
                                         byteLength: number;
                                         /** @constant */
-                                        "__@toStringTag@1029": "SharedArrayBuffer";
+                                        "__@toStringTag@843": "SharedArrayBuffer";
                                     };
                                     byteLength: number;
                                     byteOffset: number;
@@ -1837,12 +2933,65 @@ export interface components {
         FinishedMoneyAssertion: {
             assertionToken: string;
         };
-        TryRate: {
-            rate: string;
-            currency: string;
-            decimals: number;
-            quotedAt: number;
+        EmbedOriginsResult: {
+            origins: string[];
         };
+        UnallocatedFundsView: {
+            balance: string;
+            unallocated: string;
+            unallocatedBalance: string;
+            asset: string;
+            hasTrustline: boolean;
+            belowWithdrawalMinimum: boolean;
+            withdrawalMinimum?: string;
+        };
+        StartCashOutResultOrIdentity: components["schemas"]["StartCashOutResult"] | {
+            /** @constant */
+            needsIdentity: true;
+            fields: components["schemas"]["Sep12Field"][];
+            existing: {
+                [key: string]: unknown;
+            };
+        };
+        StartCashOutResult: {
+            cashOutId: string;
+            unsignedXdr: string;
+        };
+        Sep12Field: {
+            id: string;
+            type: components["schemas"]["Sep12FieldType"];
+            description: string;
+            required: boolean;
+            minLength?: number;
+            maxLength?: number;
+            options?: string[];
+        };
+        Sep12FieldType: "text" | "date" | "choice" | "binary";
+        CashOutView: {
+            id: string;
+            status: "confirming" | "expired" | "awaiting_signature" | "waiting" | "sent" | "paid_out" | "failed";
+            statusLabel: components["schemas"]["CashOutStatusLabel"];
+            amount: {
+                amount: string;
+                asset: string;
+            };
+            fiat: {
+                amount: string;
+                currency: string;
+            };
+            anchorTransactionId: string;
+            moreInfoUrl?: string;
+            createdAt: number;
+            sentAt?: number;
+            reason?: string;
+            stale?: boolean;
+            needsReauth?: boolean;
+            reservedAmount?: string;
+            paymentExpiresAt?: number;
+            canResume: boolean;
+            canCancel: boolean;
+        };
+        CashOutStatusLabel: "Waiting for your signature" | "Waiting for your transfer" | "Confirming payment" | "Sent" | "Paid out" | "Not sent" | "Expired";
         CategoryWithProviderCount: {
             id: string;
             name: string;
@@ -1850,6 +2999,10 @@ export interface components {
             providerCount: number;
         };
         ProviderCardView: {
+            staff?: {
+                id: string;
+                displayName: string;
+            }[];
             id: string;
             displayName: string;
             title: string;
@@ -1877,10 +3030,15 @@ export interface components {
             earliestSlots: number[];
             timeZone: string;
             publicHours: components["schemas"]["PublicDayHours"][];
+            rating: null | components["schemas"]["ReviewSummary"];
         };
         PublicDayHours: {
             weekday: string;
             hours: string;
+        };
+        ReviewSummary: {
+            average: null | number;
+            count: number;
         };
         EmptySearchSuggestions: {
             category: {
@@ -1934,26 +3092,34 @@ export interface components {
             timezone: string;
             slots: number[];
             breaks?: components["schemas"]["ProviderBreak"][];
-            reviews: components["schemas"]["ProviderReviewRow"][];
+            reviews: components["schemas"]["ReviewView"][];
+            reviewSummary: components["schemas"]["ReviewSummary"];
+            viewerIsOwner?: boolean;
+            staff?: components["schemas"]["PublicStaffWithSlots"][];
         };
         ProviderBreak: {
             weekday: number;
             startMinute: number;
             endMinute: number;
         };
-        IndicativePrice: {
-            amount: string;
-            asset: string;
-            fiat: {
-                amount: string;
-                currency: string;
-                decimals: number;
-            };
-            quotedAt: number;
-            maxAgeSeconds: number;
-            expiresAt: number;
-            /** @constant */
-            spreadApplied: true;
+        ReviewView: {
+            id: string;
+            bookingId: string;
+            rating: number;
+            comment: string;
+            createdAt: number;
+            reply: null | components["schemas"]["ReviewReply"];
+        };
+        ReviewReply: {
+            text: string;
+            createdAt: number;
+            updatedAt: number;
+        };
+        PublicStaffWithSlots: {
+            id: string;
+            displayName: string;
+            bio: string;
+            slots: number[];
         };
         VerifiedSessionsView: {
             count: number;
@@ -1976,6 +3142,18 @@ export interface components {
                 amount: string;
                 asset: string;
             };
+        };
+        LedgerEntryView: {
+            id: string;
+            kind: "deposit_released" | "deposit_forfeited" | "deposit_refunded" | "dispute_split" | "balance_paid_platform" | "balance_paid_cash" | "balance_cash_correction" | "cash_out_sent" | "cash_out_failed";
+            amount: {
+                amount: string;
+                asset: string;
+            };
+            bookingId?: string;
+            cashOutId?: string;
+            txHash?: string;
+            occurredAt: number;
         };
         CloseProviderDateView: {
             date: string;
@@ -2020,6 +3198,10 @@ export interface components {
             profileId: null | string;
         };
         HoldSlotResult: {
+            staff?: null | {
+                id: string;
+                displayName: string;
+            };
             bookingId: string;
             holdExpiresAt: number;
             deposit: components["schemas"]["Money"];
@@ -2048,17 +3230,122 @@ export interface components {
             required: boolean;
             answer: string;
         };
+        HoldSeriesResult: {
+            seriesId: string;
+            id: string;
+            /** @constant */
+            state: "held";
+            holdExpiresAt: number;
+            serverTime: number;
+            provider: components["schemas"]["BookingProviderSummary"];
+            timezone: string;
+            intervalWeeks: number;
+            occurrenceCount: number;
+            firstStartsAt: number;
+            deposit: components["schemas"]["Money"];
+            balance: components["schemas"]["Money"];
+            price: components["schemas"]["Money"];
+            intakeAnswers: components["schemas"]["IntakeAnswer"][];
+            bookingIds: string[];
+            occurrences: components["schemas"]["SeriesOccurrenceResult"][];
+        };
+        SeriesOccurrenceResult: {
+            bookingId: string;
+            slotStartsAt: number;
+            startsAt: number;
+            holdExpiresAt: number;
+            deposit: components["schemas"]["Money"];
+            balance: components["schemas"]["Money"];
+            price: components["schemas"]["Money"];
+            cancelDeadline: number;
+            /** @constant */
+            state: "held";
+            escrowState: null;
+            /** @constant */
+            balanceState: "unpaid";
+            /** @constant */
+            freeCancellationEnded?: true;
+        };
+        SeriesConflict: {
+            startsAt: number;
+            slotStartsAt: number;
+            date: string;
+            localDate: string;
+            reason: components["schemas"]["SeriesConflictReason"];
+        };
+        SeriesConflictReason: "unavailable" | "buffer" | "past" | "closed" | "booking_window" | "notice" | "deadline_horizon" | "taken";
+        BookingSeriesView: {
+            id: string;
+            seriesId: string;
+            provider: components["schemas"]["BookingProviderSummary"];
+            clientWalletAddress: string;
+            clientEmail: null | string;
+            timezone: string;
+            intervalWeeks: number;
+            occurrenceCount: number;
+            firstStartsAt: number;
+            state: "locked" | "held" | "expired" | "cancelled";
+            holdExpiresAt: number;
+            createdAt: number;
+            serverTime: number;
+            occurrences: components["schemas"]["SeriesOccurrenceView"][];
+        };
+        SeriesOccurrenceView: {
+            bookingId: string;
+            slotStartsAt: number;
+            startsAt: number;
+            state: "locked" | "disputed" | "released" | "refunded" | "held" | "expired";
+            escrowState: null | "locked" | "disputed" | "released" | "refunded";
+            balanceState: "unpaid" | "confirming" | "paid_platform" | "paid_cash";
+            deposit: components["schemas"]["Money"];
+            balance: components["schemas"]["Money"];
+            price: components["schemas"]["Money"];
+            cancelDeadline: number;
+            holdExpiresAt: null | number;
+            contractId: null | string;
+            isExpiredHold: boolean;
+            /** @constant */
+            freeCancellationEnded?: true;
+        };
+        LockSeriesResult: {
+            seriesId: string;
+            id: string;
+            contractId: string;
+            txHash: string;
+            hash: string;
+            /** @constant */
+            state: "locked";
+            bookingIds: string[];
+            items: components["schemas"]["CreateBookingsItem"][];
+        };
+        CreateBookingsItem: {
+            bookingId: string;
+            professional: string;
+            token: string;
+            amount: string;
+            cancelDeadline: number;
+        };
         BookingView: {
             id: string;
             escrowState: null | "locked" | "disputed" | "released" | "refunded";
+            resume: components["schemas"]["ResumeDescriptor"];
             lifecycle: {
                 contractId?: string;
                 action?: string;
-                outcome?: "refund-client" | "pay-provider";
+                outcome?: "split" | "refund-client" | "pay-provider";
             };
+            resolution: null | {
+                outcome: "split" | "refund-client" | "pay-provider";
+                clientAmount?: string;
+                providerAmount?: string;
+            };
+            chainStateUnconfirmed: boolean;
+            conflictedAt: null | number;
             pendingAction: null | "release" | "dispute" | "resolve" | "complete" | "approve";
             holdExpiresAt: null | number;
-            holdReleasedReason: null | "shop-closed-date";
+            holdTransferCompleted: boolean;
+            unallocatedFundsAvailable: boolean;
+            holdReleasedReason: null | "shop-closed-date" | "expiry" | "transfer-failed" | "transfer-expired" | "transfer-refunded";
             declinedAt: null | number;
             contractId: null | string;
             deploySubmitted: boolean;
@@ -2074,7 +3361,10 @@ export interface components {
             cancelDeadline: number;
             serverTime: number;
             lastReconciledAt: null | number;
+            entryArchived: boolean;
+            stale: boolean;
             provider: components["schemas"]["BookingProviderSummary"];
+            balanceState: "unpaid" | "confirming" | "paid_platform" | "paid_cash";
             balancePaymentTxHash: null | string;
             intakeAnswers: components["schemas"]["IntakeAnswer"][];
             anchorTransactionId: null | string;
@@ -2085,6 +3375,17 @@ export interface components {
             clientReminderSilenced?: boolean;
             receivingAddress: null | string;
         };
+        ResumeDescriptor: {
+            step: components["schemas"]["ResumeStep"];
+            envelopeXdr?: string;
+            envelopeKind?: "deploy" | "fund";
+            deadlines: {
+                holdExpiresAt?: number;
+                envelopeExpiresAt?: number;
+            };
+            nextStepLabel: string;
+        };
+        ResumeStep: "locked" | "confirming" | "expired" | "hold" | "awaiting-payment" | "deploy-built" | "deploy-submitted" | "fund-built" | "terminal" | "declined";
         LockDepositResult: {
             /** @constant */
             deployed: true;
@@ -2103,24 +3404,8 @@ export interface components {
             authenticated: boolean;
             unsignedXdr?: string;
         };
-        OpenLocalDepositResult: {
-            /** @constant */
-            needsTrustline: true;
-            unsignedXdr: string;
-        } | {
-            /** @constant */
-            needsTrustline?: false;
-            status: components["schemas"]["LocalDepositUiStatus"];
-            statusLabel: string;
-            bankDetails: components["schemas"]["BankDetails"];
-            moreInfoUrl?: string;
-            expiresAt?: number;
-            holdExpiresAt: null | number;
-            sandbox: boolean;
-            stale?: boolean;
-            reason?: string;
-        };
         LocalDepositUiStatus: "waiting" | "failed" | "paying" | "received" | "needs_trustline";
+        LocalDepositRail: "sep6" | "sep24";
         BankDetails: {
             iban?: string;
             organization?: string;
@@ -2131,6 +3416,8 @@ export interface components {
         LocalDepositView: {
             status: components["schemas"]["LocalDepositUiStatus"];
             statusLabel: string;
+            rail: components["schemas"]["LocalDepositRail"];
+            interactiveUrl?: string;
             bankDetails: components["schemas"]["BankDetails"];
             moreInfoUrl?: string;
             expiresAt?: number;
@@ -2138,6 +3425,18 @@ export interface components {
             sandbox: boolean;
             stale?: boolean;
             reason?: string;
+            needsReauth?: boolean;
+            amountIn?: string;
+            amountOut?: string;
+            amountFee?: string;
+            amountInAsset?: string;
+            amountOutAsset?: string;
+            amountFeeAsset?: string;
+            sellAmount?: string;
+            quoteExpiresAt?: number;
+            indicative?: boolean;
+            needsNewQuote?: boolean;
+            shortfall?: boolean;
         };
         ClientBookingListItem: {
             provider: components["schemas"]["BookingProviderSummary"];
@@ -2151,25 +3450,74 @@ export interface components {
             lifecycle: {
                 contractId?: string;
                 action?: string;
-                outcome?: "refund-client" | "pay-provider";
+                outcome?: "split" | "refund-client" | "pay-provider";
             };
             pendingAction: null | "release" | "dispute" | "resolve" | "complete" | "approve";
-            balanceState: "unpaid" | "paid_platform" | "paid_cash";
+            balanceState: "unpaid" | "confirming" | "paid_platform" | "paid_cash";
             balancePaymentTxHash: null | string;
             anchorTransactionId: null | string;
             cancelDeadline: number;
             serverTime: number;
             contractId: null | string;
             holdExpiresAt: null | number;
-            holdReleasedReason: null | "shop-closed-date";
+            holdTransferCompleted: boolean;
+            unallocatedFundsAvailable: boolean;
+            holdReleasedReason: null | "shop-closed-date" | "expiry" | "transfer-failed" | "transfer-expired" | "transfer-refunded";
             isExpiredHold: boolean;
             arrivedAt: null | number;
             declinedAt: null | number;
             noFurtherReminder?: boolean;
             clientReminderSilenced?: boolean;
             receivingAddress: null | string;
+            stale: boolean;
+        };
+        NotificationPreferencesView: {
+            walletAddress: string;
+            preferences: {
+                released: boolean;
+                deposit_locked: boolean;
+                approval_needed: boolean;
+                dispute_opened: boolean;
+                dispute_resolved: boolean;
+                reminder: boolean;
+                hold_about_to_end: boolean;
+                slot_offered: boolean;
+            };
+        };
+        StaffListItem: {
+            slots: number[];
+            id: string;
+            displayName: string;
+            bio: string;
+            isActive: boolean;
+            walletAddress: null | string;
+            bufferMinutes: null | number;
+            minimumNoticeMinutes: null | number;
+        };
+        StaffView: {
+            id: string;
+            displayName: string;
+            bio: string;
+            isActive: boolean;
+            walletAddress: null | string;
+            bufferMinutes: null | number;
+            minimumNoticeMinutes: null | number;
+        };
+        UpdateStaffResult: {
+            staff: components["schemas"]["StaffView"];
+            futureBookingsKept: number;
+        };
+        StaffBookingItem: {
+            id: string;
+            shopName: string;
+            staffName: string;
+            slotStartsAt: null | number;
+            escrowState: null | string;
+            balanceState: string;
         };
         ProviderBookingListItem: {
+            staffId: null | string;
+            staffName: null | string;
             clientWalletAddress: string;
             clientEmail: null | string;
             intakeAnswers: components["schemas"]["IntakeAnswer"][];
@@ -2184,23 +3532,26 @@ export interface components {
             lifecycle: {
                 contractId?: string;
                 action?: string;
-                outcome?: "refund-client" | "pay-provider";
+                outcome?: "split" | "refund-client" | "pay-provider";
             };
             pendingAction: null | "release" | "dispute" | "resolve" | "complete" | "approve";
-            balanceState: "unpaid" | "paid_platform" | "paid_cash";
+            balanceState: "unpaid" | "confirming" | "paid_platform" | "paid_cash";
             balancePaymentTxHash: null | string;
             anchorTransactionId: null | string;
             cancelDeadline: number;
             serverTime: number;
             contractId: null | string;
             holdExpiresAt: null | number;
-            holdReleasedReason: null | "shop-closed-date";
+            holdTransferCompleted: boolean;
+            unallocatedFundsAvailable: boolean;
+            holdReleasedReason: null | "shop-closed-date" | "expiry" | "transfer-failed" | "transfer-expired" | "transfer-refunded";
             isExpiredHold: boolean;
             arrivedAt: null | number;
             declinedAt: null | number;
             noFurtherReminder?: boolean;
             clientReminderSilenced?: boolean;
             receivingAddress: null | string;
+            stale: boolean;
         };
         InPersonBalanceView: {
             amount: components["schemas"]["Money"];
@@ -2212,6 +3563,7 @@ export interface components {
         };
         CashOutBalanceView: {
             balance: string;
+            reserved: string;
             asset: string;
             hasTrustline: boolean;
             limits?: components["schemas"]["CashOutLimitsView"];
@@ -2220,30 +3572,6 @@ export interface components {
             min?: string;
             max?: string;
             currency?: string;
-        };
-        CashOutView: {
-            id: string;
-            status: "awaiting_signature" | "waiting" | "sent" | "paid_out" | "failed";
-            statusLabel: components["schemas"]["CashOutStatusLabel"];
-            amount: {
-                amount: string;
-                asset: string;
-            };
-            fiat: {
-                amount: string;
-                currency: string;
-            };
-            anchorTransactionId: string;
-            moreInfoUrl?: string;
-            createdAt: number;
-            sentAt?: number;
-            reason?: string;
-            stale?: boolean;
-        };
-        CashOutStatusLabel: "Waiting for your signature" | "Waiting for your transfer" | "Sent" | "Paid out" | "Not sent";
-        StartCashOutResult: {
-            cashOutId: string;
-            unsignedXdr: string;
         };
         UnsignedTransaction: {
             unsignedXdr: string;
@@ -2262,14 +3590,16 @@ export interface components {
         };
         OpenDisputeResult: {
             reason: "client-cancel" | "provider-cancel" | "client-no-show" | "provider-no-show" | "disagreement";
-            suggestedOutcome?: "refund-client" | "pay-provider";
+            suggestedOutcome?: "split" | "refund-client" | "pay-provider";
             note?: string;
             evidenceHash?: string;
             unsignedXdr: string;
             txHash: string;
         };
         ResolveBookingDisputeResult: {
-            outcome: "refund-client" | "pay-provider";
+            outcome: "split" | "refund-client" | "pay-provider";
+            clientAmount?: string;
+            providerAmount?: string;
             unsignedXdr: string;
             txHash: string;
         };
@@ -2279,7 +3609,7 @@ export interface components {
             openedByWallet: string;
             openedByRole?: "client" | "provider";
             reason: "client-cancel" | "provider-cancel" | "client-no-show" | "provider-no-show" | "disagreement" | "unknown";
-            suggestedOutcome?: "refund-client" | "pay-provider";
+            suggestedOutcome?: "split" | "refund-client" | "pay-provider";
             amount: components["schemas"]["Money"];
             provider: components["schemas"]["BookingProviderSummary"];
             clientWalletAddress: string;
@@ -2289,6 +3619,18 @@ export interface components {
             evidenceHash?: string;
             pendingAction: null | "release" | "dispute" | "resolve" | "complete" | "approve";
             intakeAnswers: components["schemas"]["IntakeAnswer"][];
+        };
+        PendingDisputeListItem: {
+            bookingId: string;
+            contractId: string;
+            openedByWallet: string;
+            openedByRole?: "client" | "provider";
+            reason: "client-cancel" | "provider-cancel" | "client-no-show" | "provider-no-show" | "disagreement";
+            amount: components["schemas"]["Money"];
+            provider: components["schemas"]["BookingProviderSummary"];
+            clientWalletAddress: string;
+            submittedAt: number;
+            pendingAction: null | "release" | "dispute" | "resolve" | "complete" | "approve";
         };
         AdminProviderApplicationView: {
             walletAddress: string;
@@ -2320,11 +3662,171 @@ export interface components {
             decisionAt: null | number;
             profileId: null | string;
         };
+        AdminOperationsView: {
+            groups: components["schemas"]["OperationsGroup"][];
+            total: number;
+            page: number;
+            pageSize: number;
+            thresholds: {
+                unconfirmedSubmissionSeconds: number;
+                staleReconcileSeconds: number;
+            };
+            jobs: components["schemas"]["JobStatus"][];
+            feePayer: {
+                address: null | string;
+                balance: null | string;
+            };
+        };
+        OperationsGroup: {
+            cause: "unconfirmed_submission" | "open_anomaly" | "stale_reconciliation" | "completed_transfer_no_lock" | "slot_conflict";
+            total: number;
+            entries: components["schemas"]["OperationsBookingEntry"][];
+        };
+        OperationsBookingEntry: {
+            bookingId: string;
+            causes: ("unconfirmed_submission" | "open_anomaly" | "stale_reconciliation" | "completed_transfer_no_lock" | "slot_conflict")[];
+            shop: null | {
+                id: string;
+                displayName: string;
+            };
+            providerProfileId: string;
+            clientWalletAddress: string;
+            escrowState: null | string;
+            balanceState: string;
+            contractId: null | string;
+            slotStartsAt: null | number;
+            holdExpiresAt: null | number;
+            lastReconciledAt: null | number;
+            deploySubmittedAt: null | number;
+            anchorStatus: null | string;
+            anomalyId?: string;
+            reason?: string;
+            timeline: components["schemas"]["OperationTimelineEvent"][];
+        };
+        OperationTimelineEvent: {
+            type: "transaction" | "anomaly" | "hold_created" | "anchor_transfer" | "reconciled_transition";
+            at: null | number;
+            label: string;
+            txHash?: null | string;
+            contractId?: null | string;
+            lifecycleAction?: null | string;
+            ledgerSeq?: null | string;
+            state?: null | string;
+        };
+        JobStatus: {
+            name: string;
+            lastRunAt: null | number;
+            lastOutcome: null | "ok" | "failed";
+            lastDurationMs: null | number;
+        };
+        DuplicateBalancePayment: {
+            bookingId: string;
+            providerWalletAddress: string;
+            clientWalletAddress: string;
+            amount: string;
+            asset: string;
+            txHashes: string[];
+        };
+        AuditHead: {
+            seq: number;
+            hash: string;
+        };
+        JobStatus2: {
+            name: string;
+            registered: boolean;
+            running: boolean;
+            lastError: null | string;
+            leaseOwner: null | string;
+            leaseExpiresAt: null | number;
+            nextRunAt: null | number;
+            lastStartedAt: null | number;
+            lastFinishedAt: null | number;
+            lastSucceededAt: null | number;
+            lastDurationMs: null | number;
+            lastErrorAt: null | number;
+            consecutiveFailures: number;
+            runCount: number;
+        };
+        RefusedTransitionCounts: {
+            total: number;
+            byMachine: {
+                balance: number;
+                escrow: number;
+                cash_out: number;
+            };
+            bySource: {
+                admin: number;
+                reconciler: number;
+                event_worker: number;
+                user_action: number;
+            };
+        };
+        ReviewReportListItem: {
+            id: string;
+            reviewId: string;
+            reason: string;
+            reportedByWallet: string;
+            createdAt: number;
+            review: {
+                rating: number;
+                comment: string;
+                hiddenAt: null | number;
+                hiddenReason: null | string;
+            };
+            providerProfileId: string;
+        };
         BuildBalancePaymentResult: {
             unsignedXdr: string;
         };
         SubmitBalancePaymentResult: {
             txHash: string;
+        };
+        SwapQuote: {
+            sourceAsset: {
+                "#private": unknown;
+                code: string;
+                issuer?: string;
+                _toXdrObject: unknown;
+            };
+            destinationAsset: {
+                "#private": unknown;
+                code: string;
+                issuer?: string;
+                _toXdrObject: unknown;
+            };
+            destinationAmount: string;
+            sourceAmount: string;
+            maxSendAmount: string;
+            path: {
+                "#private": unknown;
+                code: string;
+                issuer?: string;
+                _toXdrObject: unknown;
+            }[];
+            expiresAt: number;
+        };
+        ListConvertibleSwapAssetsResult: {
+            destinationAsset: {
+                code: string;
+                issuer: string;
+            };
+            destinationAmount: string;
+            assets: components["schemas"]["ConvertibleSwapAsset"][];
+        };
+        ConvertibleSwapAsset: {
+            asset: {
+                code: string;
+                issuer: null | string;
+                native: boolean;
+            };
+            availableBalance: string;
+            requiredAmount: string;
+            maxSendAmount: string;
+            path: {
+                code: string;
+                issuer: null | string;
+            }[];
+            expiresAt: number;
         };
         SavedShopListItem: {
             id: string;
@@ -2356,6 +3858,18 @@ export interface components {
                 isApproved: boolean;
             };
         };
+        WaitlistEntry: {
+            id: string;
+            providerProfileId: string;
+            clientWalletAddress: string;
+            date: string;
+            note: null | string;
+            status: "waiting" | "offered" | "claimed";
+            offeredSlotId: null | string;
+            offeredSlotStartsAt: null | number;
+            offerExpiresAt: null | number;
+            createdAt: number;
+        };
     };
     responses: never;
     parameters: never;
@@ -2365,7 +3879,101 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    "getOpenapi.json": {
+    getEmbedById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+        };
+    };
+    getSeoProviderById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": string;
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+        };
+    };
+    "getSeoSitemap.xml": {
         parameters: {
             query?: never;
             header?: never;
@@ -2380,7 +3988,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": string;
+                    "*/*": string;
                 };
             };
             /** @description Pactly API error */
@@ -2401,233 +4009,22 @@ export interface operations {
             };
         };
     };
-    postBookingsByIdReview: {
+    "getSeoRobots.txt": {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                id: string;
-            };
+            path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": {
-                    rating: number;
-                    comment: string;
-                } & {
-                    [key: string]: unknown;
-                };
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful response */
-            201: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        review: components["schemas"]["ProviderReviewRow"];
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @constant */
-                        code: "INVALID_REVIEW";
-                        message: string;
-                        details: {
-                            [key: string]: string;
-                        };
-                    } | {
-                        /** @enum {string} */
-                        code: "INVALID_REVIEW";
-                        message: string;
-                        details?: {
-                            [key: string]: string;
-                        };
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @enum {string} */
-                        code: "unauthorized" | "session_expired";
-                        message: string;
-                        details?: {
-                            [key: string]: string;
-                        };
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @constant */
-                        code: "BOOKING_NOT_FOUND";
-                        message: string;
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @constant */
-                        code: "BOOKING_STATE";
-                        message: string;
-                    } | {
-                        /** @constant */
-                        code: "REVIEW_EXISTS";
-                        message: string;
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @enum {string} */
-                        code: "RATE_LIMITED";
-                        message: string;
-                        details?: {
-                            [key: string]: string;
-                        };
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @enum {string} */
-                        code: "internal_error";
-                        message: string;
-                        details?: {
-                            [key: string]: string;
-                        };
-                    };
-                };
-            };
-        };
-    };
-    postProvidersByIdWaitlist: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    date: string;
-                    note?: string | null;
-                } & {
-                    [key: string]: unknown;
-                };
-            };
-        };
-        responses: {
-            /** @description Successful response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @constant */
-                        ok: true;
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        code: string;
-                        message: string;
-                        details: {
-                            [key: string]: string;
-                        };
-                    } | {
-                        /** @enum {string} */
-                        code: "INVALID_WAITLIST_DATE";
-                        message: string;
-                        details?: {
-                            [key: string]: string;
-                        };
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @enum {string} */
-                        code: "unauthorized" | "session_expired";
-                        message: string;
-                        details?: {
-                            [key: string]: string;
-                        };
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @constant */
-                        code: "PROVIDER_NOT_FOUND";
-                        message: string;
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            409: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        code: string;
-                        message: string;
-                    };
+                    "*/*": string;
                 };
             };
             /** @description Pactly API error */
@@ -2666,6 +4063,273 @@ export interface operations {
                     "application/json": {
                         /** @constant */
                         status: "ok";
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getReady: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        status: "ready" | "not_ready";
+                        checks: {
+                            [key: string]: {
+                                ok: boolean;
+                                error?: string;
+                            };
+                        };
+                    } | {
+                        status: "ready" | "not_ready";
+                        checks: {
+                            database: {
+                                ok: boolean;
+                            } | {
+                                ok: boolean;
+                                error: string;
+                            };
+                            escrowConfig: {
+                                ok: boolean;
+                            } | {
+                                ok: boolean;
+                                error: string;
+                            };
+                            rpc: {
+                                ok: boolean;
+                                error?: string;
+                            };
+                            anchor: {
+                                ok: boolean;
+                                error?: string;
+                            };
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        status: "ready" | "not_ready";
+                        checks: {
+                            [key: string]: {
+                                ok: boolean;
+                                error?: string;
+                            };
+                        };
+                    } | {
+                        status: "ready" | "not_ready";
+                        checks: {
+                            database: {
+                                ok: boolean;
+                            } | {
+                                ok: boolean;
+                                error: string;
+                            };
+                            escrowConfig: {
+                                ok: boolean;
+                            } | {
+                                ok: boolean;
+                                error: string;
+                            };
+                            rpc: {
+                                ok: boolean;
+                                error?: string;
+                            };
+                            anchor: {
+                                ok: boolean;
+                                error?: string;
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getReadiness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        status: "ready" | "not_ready";
+                        checks: {
+                            [key: string]: {
+                                ok: boolean;
+                                error?: string;
+                            };
+                        };
+                    } | {
+                        status: "ready" | "not_ready";
+                        checks: {
+                            database: {
+                                ok: boolean;
+                            } | {
+                                ok: boolean;
+                                error: string;
+                            };
+                            escrowConfig: {
+                                ok: boolean;
+                            } | {
+                                ok: boolean;
+                                error: string;
+                            };
+                            rpc: {
+                                ok: boolean;
+                                error?: string;
+                            };
+                            anchor: {
+                                ok: boolean;
+                                error?: string;
+                            };
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        status: "ready" | "not_ready";
+                        checks: {
+                            [key: string]: {
+                                ok: boolean;
+                                error?: string;
+                            };
+                        };
+                    } | {
+                        status: "ready" | "not_ready";
+                        checks: {
+                            database: {
+                                ok: boolean;
+                            } | {
+                                ok: boolean;
+                                error: string;
+                            };
+                            escrowConfig: {
+                                ok: boolean;
+                            } | {
+                                ok: boolean;
+                                error: string;
+                            };
+                            rpc: {
+                                ok: boolean;
+                                error?: string;
+                            };
+                            anchor: {
+                                ok: boolean;
+                                error?: string;
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getMetrics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "NOT_FOUND";
+                        message: string;
                     };
                 };
             };
@@ -2782,7 +4446,10 @@ export interface operations {
                 content: {
                     "application/json": {
                         token: string;
+                        renewalToken: string;
+                        sessionId: string;
                         walletAddress: string;
+                        expiresAt: number;
                     };
                 };
             };
@@ -2929,7 +4596,13 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PasskeySession"];
+                    "application/json": {
+                        token: string;
+                        renewalToken: string;
+                        sessionId: string;
+                        walletAddress: string;
+                        expiresAt: number;
+                    };
                 };
             };
             /** @description Pactly API error */
@@ -3056,10 +4729,12 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PasskeySession"] | {
-                        /** @constant */
-                        overLimit: true;
-                        waitMs: number;
+                    "application/json": {
+                        token: string;
+                        renewalToken: string;
+                        sessionId: string;
+                        walletAddress: string;
+                        expiresAt: number;
                     };
                 };
             };
@@ -3110,6 +4785,57 @@ export interface operations {
                 };
             };
             /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        overLimit: true;
+                        waitMs: number;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getAuthPasskeyKitConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        walletWasmHash: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -3134,13 +4860,9 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
-                "application/json": {
-                    xdr: string;
-                } & {
-                    [key: string]: unknown;
-                };
+                "application/json": Record<string, never>;
             };
         };
         responses: {
@@ -3166,12 +4888,58 @@ export interface operations {
                         code: "invalid_request";
                         message: string;
                     } | {
-                        /** @enum {string} */
-                        code: "invalid_request";
+                        code: string;
                         message: string;
-                        details?: {
-                            [key: string]: string;
-                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_token";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: string;
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: string;
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "RATE_LIMITED";
+                        message: string;
                     };
                 };
             };
@@ -3204,39 +4972,152 @@ export interface operations {
                     };
                 };
             };
+            /** @description Pactly API error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        code: string;
+                        message: string;
+                    };
+                };
+            };
         };
     };
-    postAuthPasskeyKitSession: {
+    postAuthPasskeyKitSessionOptions: {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
-                "application/json": {
-                    contractId: string;
-                    credential?: {
-                        id: string;
-                        publicKey: string;
-                        transports?: string[];
-                    } & {
-                        [key: string]: unknown;
-                    };
-                } & {
-                    [key: string]: unknown;
-                };
+                "application/json": Record<string, never>;
             };
         };
         responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        loginId: string;
+                        options: {
+                            challenge: string;
+                            timeout?: number;
+                            rpId?: string;
+                            allowCredentials?: {
+                                id: string;
+                                transports?: string[];
+                                type: string;
+                            }[];
+                            userVerification?: "discouraged" | "preferred" | "required";
+                            hints?: ("hybrid" | "security-key" | "client-device")[];
+                            extensions?: {
+                                appid?: string;
+                                credProps?: boolean;
+                                hmacCreateSecret?: boolean;
+                                minPinLength?: boolean;
+                                prf?: {
+                                    eval?: {
+                                        first: {
+                                            byteLength: number;
+                                            /** @constant */
+                                            "__@toStringTag@843": "ArrayBuffer";
+                                        } | {
+                                            buffer: {
+                                                byteLength: number;
+                                                /** @constant */
+                                                "__@toStringTag@843": "ArrayBuffer";
+                                            } | {
+                                                byteLength: number;
+                                                /** @constant */
+                                                "__@toStringTag@843": "SharedArrayBuffer";
+                                            };
+                                            byteLength: number;
+                                            byteOffset: number;
+                                        };
+                                        second?: {
+                                            byteLength: number;
+                                            /** @constant */
+                                            "__@toStringTag@843": "ArrayBuffer";
+                                        } | {
+                                            buffer: {
+                                                byteLength: number;
+                                                /** @constant */
+                                                "__@toStringTag@843": "ArrayBuffer";
+                                            } | {
+                                                byteLength: number;
+                                                /** @constant */
+                                                "__@toStringTag@843": "SharedArrayBuffer";
+                                            };
+                                            byteLength: number;
+                                            byteOffset: number;
+                                        };
+                                    };
+                                    evalByCredential?: {
+                                        [key: string]: {
+                                            first: {
+                                                byteLength: number;
+                                                /** @constant */
+                                                "__@toStringTag@843": "ArrayBuffer";
+                                            } | {
+                                                buffer: {
+                                                    byteLength: number;
+                                                    /** @constant */
+                                                    "__@toStringTag@843": "ArrayBuffer";
+                                                } | {
+                                                    byteLength: number;
+                                                    /** @constant */
+                                                    "__@toStringTag@843": "SharedArrayBuffer";
+                                                };
+                                                byteLength: number;
+                                                byteOffset: number;
+                                            };
+                                            second?: {
+                                                byteLength: number;
+                                                /** @constant */
+                                                "__@toStringTag@843": "ArrayBuffer";
+                                            } | {
+                                                buffer: {
+                                                    byteLength: number;
+                                                    /** @constant */
+                                                    "__@toStringTag@843": "ArrayBuffer";
+                                                } | {
+                                                    byteLength: number;
+                                                    /** @constant */
+                                                    "__@toStringTag@843": "SharedArrayBuffer";
+                                                };
+                                                byteLength: number;
+                                                byteOffset: number;
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
             /** @description Successful response */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PasskeyKitSession"];
+                    "application/json": {
+                        contractId: string;
+                        token: string;
+                        renewalToken: string;
+                        sessionId: string;
+                        walletAddress: string;
+                        expiresAt: number;
+                    };
                 };
             };
             /** @description Pactly API error */
@@ -3253,9 +5134,503 @@ export interface operations {
                         /** @constant */
                         code: "PASSKEY_KIT_ACCOUNT";
                         message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "WALLET_LOGIN";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "RATE_LIMITED";
+                        message: string;
                     } | {
+                        /** @constant */
+                        code: "WALLET_LOGIN";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
                         /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "WALLET_LOGIN_UNAVAILABLE";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "WALLET_LOGIN";
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    postAuthPasskeyKitSessionVerify: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        loginId: string;
+                        options: {
+                            challenge: string;
+                            timeout?: number;
+                            rpId?: string;
+                            allowCredentials?: {
+                                id: string;
+                                transports?: string[];
+                                type: string;
+                            }[];
+                            userVerification?: "discouraged" | "preferred" | "required";
+                            hints?: ("hybrid" | "security-key" | "client-device")[];
+                            extensions?: {
+                                appid?: string;
+                                credProps?: boolean;
+                                hmacCreateSecret?: boolean;
+                                minPinLength?: boolean;
+                                prf?: {
+                                    eval?: {
+                                        first: {
+                                            byteLength: number;
+                                            /** @constant */
+                                            "__@toStringTag@843": "ArrayBuffer";
+                                        } | {
+                                            buffer: {
+                                                byteLength: number;
+                                                /** @constant */
+                                                "__@toStringTag@843": "ArrayBuffer";
+                                            } | {
+                                                byteLength: number;
+                                                /** @constant */
+                                                "__@toStringTag@843": "SharedArrayBuffer";
+                                            };
+                                            byteLength: number;
+                                            byteOffset: number;
+                                        };
+                                        second?: {
+                                            byteLength: number;
+                                            /** @constant */
+                                            "__@toStringTag@843": "ArrayBuffer";
+                                        } | {
+                                            buffer: {
+                                                byteLength: number;
+                                                /** @constant */
+                                                "__@toStringTag@843": "ArrayBuffer";
+                                            } | {
+                                                byteLength: number;
+                                                /** @constant */
+                                                "__@toStringTag@843": "SharedArrayBuffer";
+                                            };
+                                            byteLength: number;
+                                            byteOffset: number;
+                                        };
+                                    };
+                                    evalByCredential?: {
+                                        [key: string]: {
+                                            first: {
+                                                byteLength: number;
+                                                /** @constant */
+                                                "__@toStringTag@843": "ArrayBuffer";
+                                            } | {
+                                                buffer: {
+                                                    byteLength: number;
+                                                    /** @constant */
+                                                    "__@toStringTag@843": "ArrayBuffer";
+                                                } | {
+                                                    byteLength: number;
+                                                    /** @constant */
+                                                    "__@toStringTag@843": "SharedArrayBuffer";
+                                                };
+                                                byteLength: number;
+                                                byteOffset: number;
+                                            };
+                                            second?: {
+                                                byteLength: number;
+                                                /** @constant */
+                                                "__@toStringTag@843": "ArrayBuffer";
+                                            } | {
+                                                buffer: {
+                                                    byteLength: number;
+                                                    /** @constant */
+                                                    "__@toStringTag@843": "ArrayBuffer";
+                                                } | {
+                                                    byteLength: number;
+                                                    /** @constant */
+                                                    "__@toStringTag@843": "SharedArrayBuffer";
+                                                };
+                                                byteLength: number;
+                                                byteOffset: number;
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+            /** @description Successful response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        contractId: string;
+                        token: string;
+                        renewalToken: string;
+                        sessionId: string;
+                        walletAddress: string;
+                        expiresAt: number;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
                         code: "invalid_request";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "PASSKEY_KIT_ACCOUNT";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "WALLET_LOGIN";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "RATE_LIMITED";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "WALLET_LOGIN";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "WALLET_LOGIN_UNAVAILABLE";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "WALLET_LOGIN";
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    postAuthRenew: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        token: string;
+                        renewalToken: string;
+                        expiresAt: number;
+                        sessionId: string;
+                        walletAddress: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "unauthorized";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "RATE_LIMITED";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postAuthSignOut: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        ok: true;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getMeSessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        sessions: components["schemas"]["SessionView"][];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    deleteMeSessionsById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        ok: true;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
                         message: string;
                         details?: {
                             [key: string]: string;
@@ -3444,6 +5819,236 @@ export interface operations {
             };
         };
     };
+    getMeProviderEmbedOrigins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        origins: string[];
+                        providerId: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "NOT_A_PROVIDER";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postMeProviderEmbedOrigins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmbedOriginsResult"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "INVALID_ORIGIN";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "NOT_A_PROVIDER";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "TOO_MANY_ORIGINS";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    deleteMeProviderEmbedOrigins: {
+        parameters: {
+            query?: {
+                origin?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmbedOriginsResult"];
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "NOT_A_PROVIDER";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
     getMeAccount: {
         parameters: {
             query?: never;
@@ -3464,6 +6069,15 @@ export interface operations {
                         displayName: string;
                         funded: boolean;
                         usdcTrustline: boolean;
+                        unallocatedBalance: string;
+                        unallocated: components["schemas"]["UnallocatedFundsView"] | {
+                            balance: string;
+                            unallocated: string;
+                            unallocatedBalance: string;
+                            asset: string;
+                            hasTrustline: boolean;
+                            belowWithdrawalMinimum: boolean;
+                        };
                     };
                 };
             };
@@ -3492,6 +6106,176 @@ export interface operations {
                     "application/json": {
                         /** @constant */
                         code: "NO_CUSTODIAL_ACCOUNT";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postMeAccountReturn: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartCashOutResultOrIdentity"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "ASSERTION_REQUIRED";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postMeAccountReturnByIdSubmit: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CashOutView"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "ASSERTION_REQUIRED";
                         message: string;
                     };
                 };
@@ -3580,6 +6364,26 @@ export interface operations {
                 };
             };
             /** @description Pactly API error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "ASSERTION_REQUIRED";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "ASSERTION_STALE";
+                        message: string;
+                    } | {
+                        code: string;
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -3588,6 +6392,19 @@ export interface operations {
                     "application/json": {
                         /** @constant */
                         code: "NO_CUSTODIAL_ACCOUNT";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "SIGNING_RATE_LIMITED";
                         message: string;
                     };
                 };
@@ -3625,7 +6442,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TryRate"];
+                    "application/json": {
+                        /** @constant */
+                        indicative: true;
+                        rate: string;
+                        currency: string;
+                        decimals: number;
+                        quotedAt: number;
+                    };
                 };
             };
             /** @description Pactly API error */
@@ -3732,7 +6556,13 @@ export interface operations {
                 content: {
                     "application/json": {
                         id: string;
-                        status: "locked" | "released" | "cancelled";
+                        status: string;
+                        resolution: null | {
+                            /** @constant */
+                            outcome: "split";
+                            clientAmount: null | string;
+                            providerAmount: null | string;
+                        };
                         shop: {
                             displayName: string;
                             title: string;
@@ -3805,7 +6635,9 @@ export interface operations {
                 content: {
                     "application/json": {
                         providers: components["schemas"]["ProviderCardView"][];
-                        suggestions?: components["schemas"]["EmptySearchSuggestions"];
+                        suggestions: components["schemas"]["EmptySearchSuggestions"];
+                    } | {
+                        providers: components["schemas"]["ProviderCardView"][];
                     };
                 };
             };
@@ -3968,7 +6800,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["IndicativePrice"];
+                    "application/json": {
+                        /** @constant */
+                        indicative: true;
+                        amount: string;
+                        asset: string;
+                        fiat: {
+                            amount: string;
+                            currency: string;
+                            decimals: number;
+                        };
+                        quotedAt: number;
+                        maxAgeSeconds: number;
+                        expiresAt: number;
+                        /** @constant */
+                        spreadApplied: true;
+                    };
                 };
             };
             /** @description Pactly API error */
@@ -4277,6 +7124,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DepositWeekTotals"];
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "NOT_A_PROVIDER";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getMeProviderLedger: {
+        parameters: {
+            query?: {
+                limit?: string;
+                cursor?: string;
+                from?: string;
+                to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        entries: components["schemas"]["LedgerEntryView"][];
+                        nextCursor: null | string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "INVALID_QUERY";
+                        message: string;
+                    };
                 };
             };
             /** @description Pactly API error */
@@ -4658,6 +7591,13 @@ export interface operations {
                         message: string;
                         details: {
                             slots: string;
+                        };
+                    } | {
+                        /** @constant */
+                        code: "INVALID_SLOTS";
+                        message: string;
+                        details: {
+                            weekday: string;
                         };
                     } | {
                         /** @constant */
@@ -5881,10 +8821,404 @@ export interface operations {
             };
         };
     };
-    postBookingsByIdReschedule: {
+    postBookingsSeriesHold: {
         parameters: {
             query?: never;
             header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HoldSeriesResult"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "SERIES_TOO_LARGE";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "PROVIDER_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "BOOKINGS_PAUSED";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "SERIES_CONFLICT";
+                        message: string;
+                        details: {
+                            conflicts: components["schemas"]["SeriesConflict"][];
+                            dates: string[];
+                        };
+                    } | {
+                        /** @constant */
+                        code: "SLOT_UNAVAILABLE";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "SLOT_TAKEN";
+                        message: string;
+                        details: {
+                            sameDaySlots: number[];
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "TOO_MANY_HOLDS";
+                        message: string;
+                    } | {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getBookingsSeriesById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookingSeriesView"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "SERIES_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postBookingsSeriesByIdLock: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LockSeriesResult"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "SERIES_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "SERIES_LOCK_UNSUPPORTED";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "SERIES_LOCK_SIGNER_REQUIRED";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "HOLD_EXPIRED";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "INTAKE_INCOMPLETE";
+                        message: string;
+                        details: {
+                            questions: {
+                                questionId: string;
+                                label: string;
+                            }[];
+                        };
+                    } | {
+                        /** @constant */
+                        code: "SLOT_IN_PAST";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "SERIES_CONFLICT";
+                        message: string;
+                        details: {
+                            conflicts: components["schemas"]["SeriesConflict"][];
+                            dates: string[];
+                        };
+                    } | {
+                        /** @constant */
+                        code: "BOOKING_STATE";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "SERIES_LOCK_UNAVAILABLE";
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    postBookingsByIdReschedule: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -6132,7 +9466,9 @@ export interface operations {
     postBookingsByIdLock: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -6249,6 +9585,9 @@ export interface operations {
                             receivedAmount: string;
                             requiredAmount: string;
                             asset: string;
+                            fiatAmount?: string;
+                            fiatAsset?: string;
+                            creditedAmount?: string;
                         };
                     };
                 };
@@ -6286,18 +9625,6 @@ export interface operations {
                 };
             };
             /** @description Pactly API error */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        code: string;
-                        message: string;
-                    };
-                };
-            };
-            /** @description Pactly API error */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -6316,6 +9643,7 @@ export interface operations {
             query?: never;
             header: {
                 "x-pactly-assertion": string;
+                "Idempotency-Key"?: string;
             };
             path: {
                 id: string;
@@ -6450,18 +9778,6 @@ export interface operations {
                 };
             };
             /** @description Pactly API error */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        code: string;
-                        message: string;
-                    };
-                };
-            };
-            /** @description Pactly API error */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -6475,9 +9791,6 @@ export interface operations {
                         /** @constant */
                         code: "DEPOSIT_STATUS_UNAVAILABLE";
                         message: string;
-                    } | {
-                        code: string;
-                        message: string;
                     };
                 };
             };
@@ -6486,7 +9799,9 @@ export interface operations {
     postBookingsByIdSubmit: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -6609,30 +9924,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Pactly API error */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        code: string;
-                        message: string;
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        code: string;
-                        message: string;
-                    };
-                };
-            };
         };
     };
     getBookingsById: {
@@ -6710,6 +10001,363 @@ export interface operations {
                         details?: {
                             [key: string]: string;
                         };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postBookingsByIdReview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    rating: number;
+                    comment: string;
+                } & {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        review: components["schemas"]["ReviewView"];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "INVALID_REVIEW";
+                        message: string;
+                        details: {
+                            [key: string]: string;
+                        };
+                    } | {
+                        /** @enum {string} */
+                        code: "INVALID_REVIEW";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "BOOKING_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "BOOKING_NOT_RELEASED";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "REVIEW_EXISTS";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postReviewsByIdReply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        review: components["schemas"]["ReviewView"];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "INVALID_REPLY";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "REVIEW_FORBIDDEN";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "REVIEW_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "REPLY_EXISTS";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postReviewsByIdReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        reportId: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "INVALID_REASON";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "REVIEW_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "REPORT_EXISTS";
+                        message: string;
                     };
                 };
             };
@@ -6954,30 +10602,6 @@ export interface operations {
                         details?: {
                             [key: string]: string;
                         };
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        code: string;
-                        message: string;
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        code: string;
-                        message: string;
                     };
                 };
             };
@@ -7396,7 +11020,37 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OpenLocalDepositResult"];
+                    "application/json": {
+                        /** @constant */
+                        needsTrustline: true;
+                        unsignedXdr: string;
+                    } | {
+                        /** @constant */
+                        needsTrustline?: false;
+                        status: components["schemas"]["LocalDepositUiStatus"];
+                        statusLabel: string;
+                        rail: components["schemas"]["LocalDepositRail"];
+                        interactiveUrl?: string;
+                        bankDetails: components["schemas"]["BankDetails"];
+                        moreInfoUrl?: string;
+                        expiresAt?: number;
+                        holdExpiresAt: null | number;
+                        sandbox: boolean;
+                        stale?: boolean;
+                        reason?: string;
+                        needsReauth?: boolean;
+                        amountIn?: string;
+                        amountOut?: string;
+                        amountFee?: string;
+                        amountInAsset?: string;
+                        amountOutAsset?: string;
+                        amountFeeAsset?: string;
+                        sellAmount?: string;
+                        quoteExpiresAt?: number;
+                        indicative?: boolean;
+                        needsNewQuote?: boolean;
+                        shortfall?: boolean;
+                    };
                 };
             };
             /** @description Pactly API error */
@@ -7431,6 +11085,155 @@ export interface operations {
                         message: string;
                         details?: {
                             [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        needsIdentity: true;
+                        fields: components["schemas"]["Sep12Field"][];
+                        existing: {
+                            [key: string]: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postBookingsByIdDepositLocalInteractive: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        needsTrustline: true;
+                        unsignedXdr: string;
+                    } | {
+                        /** @constant */
+                        needsTrustline?: false;
+                        status: components["schemas"]["LocalDepositUiStatus"];
+                        statusLabel: string;
+                        rail: components["schemas"]["LocalDepositRail"];
+                        interactiveUrl?: string;
+                        bankDetails: components["schemas"]["BankDetails"];
+                        moreInfoUrl?: string;
+                        expiresAt?: number;
+                        holdExpiresAt: null | number;
+                        sandbox: boolean;
+                        stale?: boolean;
+                        reason?: string;
+                        needsReauth?: boolean;
+                        amountIn?: string;
+                        amountOut?: string;
+                        amountFee?: string;
+                        amountInAsset?: string;
+                        amountOutAsset?: string;
+                        amountFeeAsset?: string;
+                        sellAmount?: string;
+                        quoteExpiresAt?: number;
+                        indicative?: boolean;
+                        needsNewQuote?: boolean;
+                        shortfall?: boolean;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        needsIdentity: true;
+                        fields: components["schemas"]["Sep12Field"][];
+                        existing: {
+                            [key: string]: unknown;
                         };
                     };
                 };
@@ -7486,7 +11289,37 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OpenLocalDepositResult"];
+                    "application/json": {
+                        /** @constant */
+                        needsTrustline: true;
+                        unsignedXdr: string;
+                    } | {
+                        /** @constant */
+                        needsTrustline?: false;
+                        status: components["schemas"]["LocalDepositUiStatus"];
+                        statusLabel: string;
+                        rail: components["schemas"]["LocalDepositRail"];
+                        interactiveUrl?: string;
+                        bankDetails: components["schemas"]["BankDetails"];
+                        moreInfoUrl?: string;
+                        expiresAt?: number;
+                        holdExpiresAt: null | number;
+                        sandbox: boolean;
+                        stale?: boolean;
+                        reason?: string;
+                        needsReauth?: boolean;
+                        amountIn?: string;
+                        amountOut?: string;
+                        amountFee?: string;
+                        amountInAsset?: string;
+                        amountOutAsset?: string;
+                        amountFeeAsset?: string;
+                        sellAmount?: string;
+                        quoteExpiresAt?: number;
+                        indicative?: boolean;
+                        needsNewQuote?: boolean;
+                        shortfall?: boolean;
+                    };
                 };
             };
             /** @description Pactly API error */
@@ -7514,6 +11347,22 @@ export interface operations {
                         message: string;
                         details?: {
                             [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        needsIdentity: true;
+                        fields: components["schemas"]["Sep12Field"][];
+                        existing: {
+                            [key: string]: unknown;
                         };
                     };
                 };
@@ -7590,7 +11439,37 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OpenLocalDepositResult"];
+                    "application/json": {
+                        /** @constant */
+                        needsTrustline: true;
+                        unsignedXdr: string;
+                    } | {
+                        /** @constant */
+                        needsTrustline?: false;
+                        status: components["schemas"]["LocalDepositUiStatus"];
+                        statusLabel: string;
+                        rail: components["schemas"]["LocalDepositRail"];
+                        interactiveUrl?: string;
+                        bankDetails: components["schemas"]["BankDetails"];
+                        moreInfoUrl?: string;
+                        expiresAt?: number;
+                        holdExpiresAt: null | number;
+                        sandbox: boolean;
+                        stale?: boolean;
+                        reason?: string;
+                        needsReauth?: boolean;
+                        amountIn?: string;
+                        amountOut?: string;
+                        amountFee?: string;
+                        amountInAsset?: string;
+                        amountOutAsset?: string;
+                        amountFeeAsset?: string;
+                        sellAmount?: string;
+                        quoteExpiresAt?: number;
+                        indicative?: boolean;
+                        needsNewQuote?: boolean;
+                        shortfall?: boolean;
+                    };
                 };
             };
             /** @description Pactly API error */
@@ -7625,6 +11504,22 @@ export interface operations {
                         message: string;
                         details?: {
                             [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        needsIdentity: true;
+                        fields: components["schemas"]["Sep12Field"][];
+                        existing: {
+                            [key: string]: unknown;
                         };
                     };
                 };
@@ -7746,9 +11641,234 @@ export interface operations {
             };
         };
     };
-    getMeBookings: {
+    getBookingsByIdDepositLocalIdentity: {
         parameters: {
             query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        status: "PENDING" | "ACCEPTED" | "NEEDS_INFO" | "PROCESSING" | "REJECTED";
+                        fields: components["schemas"]["Sep12Field"][];
+                        existing: {
+                            [key: string]: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postBookingsByIdDepositLocalIdentity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        needsTrustline: true;
+                        unsignedXdr: string;
+                    } | {
+                        /** @constant */
+                        needsTrustline?: false;
+                        status: components["schemas"]["LocalDepositUiStatus"];
+                        statusLabel: string;
+                        rail: components["schemas"]["LocalDepositRail"];
+                        interactiveUrl?: string;
+                        bankDetails: components["schemas"]["BankDetails"];
+                        moreInfoUrl?: string;
+                        expiresAt?: number;
+                        holdExpiresAt: null | number;
+                        sandbox: boolean;
+                        stale?: boolean;
+                        reason?: string;
+                        needsReauth?: boolean;
+                        amountIn?: string;
+                        amountOut?: string;
+                        amountFee?: string;
+                        amountInAsset?: string;
+                        amountOutAsset?: string;
+                        amountFeeAsset?: string;
+                        sellAmount?: string;
+                        quoteExpiresAt?: number;
+                        indicative?: boolean;
+                        needsNewQuote?: boolean;
+                        shortfall?: boolean;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        needsIdentity: true;
+                        fields: components["schemas"]["Sep12Field"][];
+                        existing: {
+                            [key: string]: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getMeBookings: {
+        parameters: {
+            query?: {
+                limit?: string;
+                cursor?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -7762,6 +11882,8 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        items: components["schemas"]["ClientBookingListItem"][];
+                        nextCursor: null | string;
                         bookings: components["schemas"]["ClientBookingListItem"][];
                     };
                 };
@@ -7818,7 +11940,10 @@ export interface operations {
     };
     getMeEvents: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: string;
+                cursor?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -7832,13 +11957,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        events: {
-                            id: string;
-                            bookingId: string;
-                            createdAt: number;
+                        items: ({
                             walletAddress: string;
-                            type: "lock" | "release" | "dispute" | "resolve";
-                        }[];
+                            id: string;
+                            createdAt: number;
+                            bookingId: string;
+                            type: "lock" | "release" | "dispute" | "resolve" | "deposit-received" | "funds-available";
+                        } | {
+                            id: string;
+                            walletAddress: string;
+                            providerProfileId: string;
+                            slotId: null | string;
+                            slotStartsAt: number;
+                            date: string;
+                            /** @constant */
+                            type: "waitlist-offer";
+                            offerExpiresAt: number;
+                            createdAt: number;
+                        })[];
+                        nextCursor: null | string;
+                        events: ({
+                            walletAddress: string;
+                            id: string;
+                            createdAt: number;
+                            bookingId: string;
+                            type: "lock" | "release" | "dispute" | "resolve" | "deposit-received" | "funds-available";
+                        } | {
+                            id: string;
+                            walletAddress: string;
+                            providerProfileId: string;
+                            slotId: null | string;
+                            slotStartsAt: number;
+                            date: string;
+                            /** @constant */
+                            type: "waitlist-offer";
+                            offerExpiresAt: number;
+                            createdAt: number;
+                        })[];
                     };
                 };
             };
@@ -7855,6 +12010,463 @@ export interface operations {
                         details?: {
                             [key: string]: string;
                         };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getMeStream: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": string;
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "STREAM_UNAVAILABLE";
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    getBookingsByIdStream: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": string;
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "BOOKING_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "STREAM_UNAVAILABLE";
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    getMeNotificationsPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationPreferencesView"];
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    putMeNotificationsPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationPreferencesView"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "INVALID_KIND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getMeNotificationPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationPreferencesView"];
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    putMeNotificationPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationPreferencesView"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "INVALID_KIND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getNotificationsUnsubscribe: {
+        parameters: {
+            query?: {
+                token?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        walletAddress: string;
+                        preferences: {
+                            released: boolean;
+                            deposit_locked: boolean;
+                            approval_needed: boolean;
+                            dispute_opened: boolean;
+                            dispute_resolved: boolean;
+                            reminder: boolean;
+                            hold_about_to_end: boolean;
+                            slot_offered: boolean;
+                        };
+                        /** @constant */
+                        ok: true;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "INVALID_TOKEN";
+                        message: string;
                     };
                 };
             };
@@ -7957,7 +12569,7 @@ export interface operations {
             };
         };
     };
-    getMeProviderBookings: {
+    getMeProviderStaff: {
         parameters: {
             query?: never;
             header?: never;
@@ -7973,6 +12585,296 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        staff: components["schemas"]["StaffListItem"][];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postMeProviderStaff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        staff: components["schemas"]["StaffView"];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    patchMeProviderStaffById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStaffResult"];
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    putMeProviderStaffByIdAvailability: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        staff: components["schemas"]["StaffListItem"];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getMeStaffBookings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        bookings: components["schemas"]["StaffBookingItem"][];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getMeProviderBookings: {
+        parameters: {
+            query?: {
+                limit?: string;
+                cursor?: string;
+                staffId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["ProviderBookingListItem"][];
+                        nextCursor: null | string;
                         bookings: components["schemas"]["ProviderBookingListItem"][];
                         trustline: components["schemas"]["ProviderTrustlineStatus"];
                     };
@@ -8269,7 +13171,9 @@ export interface operations {
     postMeProviderCashOut: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -8289,7 +13193,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["StartCashOutResult"];
+                    "application/json": components["schemas"]["StartCashOutResultOrIdentity"];
                 };
             };
             /** @description Pactly API error */
@@ -8346,10 +13250,157 @@ export interface operations {
             };
         };
     };
-    postMeProviderCashOutByIdSubmit: {
+    getMeProviderCashOutIdentity: {
         parameters: {
             query?: never;
             header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        status: "PENDING" | "ACCEPTED" | "NEEDS_INFO" | "PROCESSING" | "REJECTED";
+                        fields: components["schemas"]["Sep12Field"][];
+                        existing: {
+                            [key: string]: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postMeProviderCashOutIdentity: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartCashOutResult"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        needsIdentity: true;
+                        fields: components["schemas"]["Sep12Field"][];
+                        existing: {
+                            [key: string]: unknown;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postMeProviderCashOutByIdSubmit: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -8391,6 +13442,144 @@ export interface operations {
                         details?: {
                             [key: string]: string;
                         };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postMeProviderCashOutByIdResume: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartCashOutResult"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postMeProviderCashOutByIdCancel: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CashOutView"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
                     };
                 };
             };
@@ -8474,6 +13663,218 @@ export interface operations {
                         details?: {
                             [key: string]: string;
                         };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postMeProviderCashOutByIdReconcile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CashOutView"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "CASH_OUT_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "CASH_OUT_STATE";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "RECONCILE_RATE_LIMITED";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postMeProviderCashOutByIdCheck: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CashOutView"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "CASH_OUT_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "CASH_OUT_STATE";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "RECONCILE_RATE_LIMITED";
+                        message: string;
                     };
                 };
             };
@@ -8603,30 +14004,6 @@ export interface operations {
                         details?: {
                             [key: string]: string;
                         };
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        code: string;
-                        message: string;
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        code: string;
-                        message: string;
                     };
                 };
             };
@@ -8855,30 +14232,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Pactly API error */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        code: string;
-                        message: string;
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        code: string;
-                        message: string;
-                    };
-                };
-            };
         };
     };
     postBookingsByIdRelease: {
@@ -8886,6 +14239,7 @@ export interface operations {
             query?: never;
             header: {
                 "x-pactly-assertion": string;
+                "Idempotency-Key"?: string;
             };
             path: {
                 id: string;
@@ -9010,30 +14364,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Pactly API error */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        code: string;
-                        message: string;
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        code: string;
-                        message: string;
-                    };
-                };
-            };
         };
     };
     postBookingsByIdDispute: {
@@ -9041,6 +14371,7 @@ export interface operations {
             query?: never;
             header: {
                 "x-pactly-assertion": string;
+                "Idempotency-Key"?: string;
             };
             path: {
                 id: string;
@@ -9194,30 +14525,6 @@ export interface operations {
                     };
                 };
             };
-            /** @description Pactly API error */
-            502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        code: string;
-                        message: string;
-                    };
-                };
-            };
-            /** @description Pactly API error */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        code: string;
-                        message: string;
-                    };
-                };
-            };
         };
     };
     postAdminBookingsByIdResolve: {
@@ -9225,6 +14532,7 @@ export interface operations {
             query?: never;
             header: {
                 "x-pactly-assertion": string;
+                "Idempotency-Key"?: string;
             };
             path: {
                 id: string;
@@ -9262,6 +14570,13 @@ export interface operations {
                         /** @constant */
                         code: "invalid_request";
                         message: string;
+                    } | {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                        fields: {
+                            [key: string]: string;
+                        };
                     } | {
                         /** @enum {string} */
                         code: "invalid_request";
@@ -9361,33 +14676,254 @@ export interface operations {
                     };
                 };
             };
-            /** @description Pactly API error */
-            502: {
+        };
+    };
+    getAdminDisputes: {
+        parameters: {
+            query?: {
+                limit?: string;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
-                        code: string;
-                        message: string;
+                        items: components["schemas"]["AdminDisputeListItem"][];
+                        nextCursor: null | string;
+                        disputes: components["schemas"]["AdminDisputeListItem"][];
+                        pending: components["schemas"]["PendingDisputeListItem"][];
                     };
                 };
             };
             /** @description Pactly API error */
-            503: {
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
-                        code: string;
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
                         message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "NOT_ADMIN";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
                     };
                 };
             };
         };
     };
-    getAdminDisputes: {
+    getAdminEscrowAnomalies: {
+        parameters: {
+            query?: {
+                state?: string;
+                kind?: string;
+                bookingId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        anomalies: {
+                            id: string;
+                            note: null | string;
+                            bookingId: null | string;
+                            reason: string;
+                            kind: string;
+                            lastSeenAt: number;
+                            contractId: string;
+                            firstSeenAt: number;
+                            ledgerSeq: null | string;
+                            occurrences: number;
+                            resolvedAt: null | number;
+                            acknowledgedAt: null | number;
+                            acknowledgedBy: null | string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "NOT_ADMIN";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postAdminEscrowAnomaliesByIdAcknowledge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        acknowledged: true;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "ANOMALY_NOT_FOUND";
+                        message: string;
+                    } | {
+                        /** @enum {string} */
+                        code: "NOT_ADMIN";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getAdminBookingsConflicts: {
         parameters: {
             query?: never;
             header?: never;
@@ -9403,7 +14939,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        disputes: components["schemas"]["AdminDisputeListItem"][];
+                        conflicts: {
+                            bookingId: string;
+                            slotId: null | string;
+                            contractId: null | string;
+                            depositAmount: string;
+                            escrowState: null | "locked" | "disputed" | "released" | "refunded";
+                            conflictedAt: null | number;
+                            otherBookingIds: string[];
+                        }[];
                     };
                 };
             };
@@ -9459,7 +15003,10 @@ export interface operations {
     };
     getAdminApplications: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: string;
+                cursor?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -9473,6 +15020,8 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        items: components["schemas"]["AdminProviderApplicationView"][];
+                        nextCursor: null | string;
                         applications: components["schemas"]["AdminProviderApplicationView"][];
                     };
                 };
@@ -9529,6 +15078,610 @@ export interface operations {
     };
     getAdminAudit: {
         parameters: {
+            query?: {
+                limit?: string;
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            id: string;
+                            reason: null | string;
+                            decidedAt: number;
+                            adminWallet: string;
+                            action: "approve-application" | "reject-application" | "resolve-dispute" | "reconcile-booking" | "recheck-submission" | "release-hold" | "acknowledge-anomaly";
+                            targetId: string;
+                        }[];
+                        nextCursor: null | string;
+                        audit: {
+                            id: string;
+                            reason: null | string;
+                            decidedAt: number;
+                            adminWallet: string;
+                            action: "approve-application" | "reject-application" | "resolve-dispute" | "reconcile-booking" | "recheck-submission" | "release-hold" | "acknowledge-anomaly";
+                            targetId: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "NOT_ADMIN";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getAdminOperations: {
+        parameters: {
+            query?: {
+                cause?: string;
+                page?: string;
+                limit?: string;
+                shop?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOperationsView"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "INVALID_CAUSE";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "NOT_ADMIN";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postAdminOperationsBookingsByIdReconcile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        applied: number;
+                        duplicates: number;
+                        anomalies: number;
+                        skipped: number;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "BOOKING_NOT_FOUND";
+                        message: string;
+                    } | {
+                        /** @enum {string} */
+                        code: "NOT_ADMIN";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "RECONCILE_UNAVAILABLE";
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    postAdminOperationsBookingsByIdRecheckSubmission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        applied: number;
+                        duplicates: number;
+                        anomalies: number;
+                        skipped: number;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "BOOKING_NOT_FOUND";
+                        message: string;
+                    } | {
+                        /** @enum {string} */
+                        code: "NOT_ADMIN";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "RECONCILE_UNAVAILABLE";
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    postAdminOperationsBookingsByIdReleaseHold: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        ok: true;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "BOOKING_NOT_FOUND";
+                        message: string;
+                    } | {
+                        /** @enum {string} */
+                        code: "NOT_ADMIN";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "BOOKING_STATE";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postAdminOperationsAnomaliesByIdAcknowledge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        anomaly: {
+                            status: "open" | "acknowledged";
+                            id: string;
+                            createdAt: number;
+                            note: null | string;
+                            bookingId: string;
+                            reason: string;
+                            contractId: string;
+                            ledgerSeq: string;
+                            acknowledgedAt: null | number;
+                            acknowledgedBy: null | string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "ANOMALY_NOT_FOUND";
+                        message: string;
+                    } | {
+                        /** @enum {string} */
+                        code: "NOT_ADMIN";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getAdminBalancePaymentsDuplicates: {
+        parameters: {
             query?: never;
             header?: never;
             path?: never;
@@ -9543,14 +15696,338 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        audit: {
-                            id: string;
-                            reason: null | string;
-                            decidedAt: number;
-                            adminWallet: string;
-                            action: "approve-application" | "reject-application" | "resolve-dispute";
-                            targetId: string;
+                        duplicates: components["schemas"]["DuplicateBalancePayment"][];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "NOT_ADMIN";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "PAYMENT_UNAVAILABLE";
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    getAdminAuditHead: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        head: null | components["schemas"]["AuditHead"];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "NOT_ADMIN";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getAdminBookingsByIdAudit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        entries: {
+                            detail: unknown;
+                            createdAt: number;
+                            txHash: null | string;
+                            action: string;
+                            targetId: null | string;
+                            seq: number;
+                            actorWallet: null | string;
+                            role: "client" | "provider" | "admin" | "server" | "system";
+                            targetType: null | "provider" | "cash-out" | "booking" | "application" | "category" | "anomaly";
+                            requestId: null | string;
+                            prevHash: string;
+                            hash: string;
                         }[];
+                        nextAfter: null | number;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "NOT_ADMIN";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getBookingsByIdAudit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        entries: {
+                            action: string;
+                            role: "client" | "provider" | "admin" | "server" | "system";
+                            txHash: null | string;
+                            createdAt: number;
+                        }[];
+                        nextAfter: null | number;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "BOOKING_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getAdminJobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        jobs: components["schemas"]["JobStatus2"][];
+                        refusedTransitions: components["schemas"]["RefusedTransitionCounts"];
                     };
                 };
             };
@@ -9869,6 +16346,267 @@ export interface operations {
             };
         };
     };
+    getAdminReviewReports: {
+        parameters: {
+            query?: {
+                limit?: string;
+                offset?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        reports: components["schemas"]["ReviewReportListItem"][];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "NOT_ADMIN";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postAdminReviewsByIdHide: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        hidden: true;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "INVALID_REASON";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "REVIEW_NOT_FOUND";
+                        message: string;
+                    } | {
+                        /** @enum {string} */
+                        code: "NOT_ADMIN";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postAdminReviewsByIdUnhide: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        hidden: false;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "REVIEW_NOT_FOUND";
+                        message: string;
+                    } | {
+                        /** @enum {string} */
+                        code: "NOT_ADMIN";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
     postAdminProvidersByIdSuspend: {
         parameters: {
             query?: never;
@@ -10098,7 +16836,9 @@ export interface operations {
     postBookingsByIdBalancePay: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -10171,6 +16911,10 @@ export interface operations {
                         /** @constant */
                         code: "BOOKING_STATE";
                         message: string;
+                    } | {
+                        /** @constant */
+                        code: "PAYMENT_CONFIRMING";
+                        message: string;
                     };
                 };
             };
@@ -10232,10 +16976,238 @@ export interface operations {
             };
         };
     };
-    postBookingsByIdBalanceSubmit: {
+    postBookingsByIdBalanceReconcile: {
         parameters: {
             query?: never;
             header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookingView"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "BOOKING_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "BOOKING_STATE";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "RECONCILE_RATE_LIMITED";
+                        message: string;
+                    } | {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postBookingsByIdBalanceCheck: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookingView"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "BOOKING_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "BOOKING_STATE";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "RECONCILE_RATE_LIMITED";
+                        message: string;
+                    } | {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postBookingsByIdBalanceSubmit: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
             path: {
                 id: string;
             };
@@ -10383,6 +17355,291 @@ export interface operations {
                     "application/json": {
                         code: string;
                         message: string;
+                    };
+                };
+            };
+        };
+    };
+    postBookingsByIdBalanceSwap: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-pactly-assertion": string;
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        quote: components["schemas"]["SwapQuote"];
+                        unsignedXdr: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    } | {
+                        /** @constant */
+                        code: "INVALID_ASSET";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "ASSERTION_REQUIRED" | "ASSERTION_STALE";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getBookingsByIdBalanceSwapConvertibleAssets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListConvertibleSwapAssetsResult"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postBookingsByIdBalanceSwapSubmit: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubmitBalancePaymentResult"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
                     };
                 };
             };
@@ -11034,8 +18291,8 @@ export interface operations {
                 content: {
                     "application/json": {
                         category?: {
-                            id: string;
                             name: string;
+                            id: string;
                             slug: string;
                             parentCategoryId: null | string;
                             visible: boolean;
@@ -11520,7 +18777,10 @@ export interface operations {
     };
     getAdminShopReports: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: string;
+                cursor?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -11534,6 +18794,8 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        items: components["schemas"]["ShopReportListItem"][];
+                        nextCursor: null | string;
                         reports: components["schemas"]["ShopReportListItem"][];
                     };
                 };
@@ -12032,6 +19294,1271 @@ export interface operations {
                         details?: {
                             [key: string]: string;
                         };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getProvidersByIdWaitlist: {
+        parameters: {
+            query?: {
+                date?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        entries: components["schemas"]["WaitlistEntry"][];
+                    } | {
+                        entries: {
+                            id: string;
+                            providerProfileId: string;
+                            clientWalletAddress: string;
+                            date: string;
+                            note: null | string;
+                            status: "waiting" | "offered" | "claimed";
+                            offeredSlotId: null | string;
+                            offeredSlotStartsAt: null | number;
+                            offerExpiresAt: null | number;
+                            createdAt: number;
+                            providerDisplayName: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "PROVIDER_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postProvidersByIdWaitlist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    date: string;
+                    note?: string | null;
+                } & {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        ok: true;
+                        entry: components["schemas"]["WaitlistEntry"];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    } | {
+                        /** @enum {string} */
+                        code: "INVALID_WAITLIST_DATE";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "PROVIDER_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "WAITLIST_ENTRY_EXISTS";
+                        message: string;
+                        waitlistEntryId: string;
+                    } | {
+                        /** @constant */
+                        code: "WAITLIST_SLOTS_AVAILABLE";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    deleteProvidersByIdWaitlist: {
+        parameters: {
+            query?: {
+                date?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        ok: true;
+                        removed: number;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "WAITLIST_ENTRY_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getMeWaitlist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        entries: {
+                            id: string;
+                            providerProfileId: string;
+                            clientWalletAddress: string;
+                            date: string;
+                            note: null | string;
+                            status: "waiting" | "offered" | "claimed";
+                            offeredSlotId: null | string;
+                            offeredSlotStartsAt: null | number;
+                            offerExpiresAt: null | number;
+                            createdAt: number;
+                            providerDisplayName: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getMeProviderWaitlist: {
+        parameters: {
+            query?: {
+                date?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        entries: components["schemas"]["WaitlistEntry"][];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "NOT_A_PROVIDER";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    deleteBookingsByIdPersonalData: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        ok: true;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "BOOKING_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "ERASURE_EXEMPT";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postMeEmailVerification: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        ok: true;
+                        expiresAt: number;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "INVALID_EMAIL";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "EMAIL_RATE_LIMITED";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getEmailVerify: {
+        parameters: {
+            query?: {
+                token?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        ok: true;
+                        email: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "EMAIL_TOKEN_INVALID";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postEmailVerify: {
+        parameters: {
+            query?: {
+                token?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        ok: true;
+                        email: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "EMAIL_TOKEN_INVALID";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getEmailUnsubscribe: {
+        parameters: {
+            query?: {
+                token?: string;
+                kind?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        ok: true;
+                        email: string;
+                        kind: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "EMAIL_TOKEN_INVALID";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postEmailUnsubscribe: {
+        parameters: {
+            query?: {
+                token?: string;
+                kind?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        ok: true;
+                        email: string;
+                        kind: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "EMAIL_TOKEN_INVALID";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postWebhooksEmail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        ok: true;
+                        affected: number;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "INVALID_WEBHOOK";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "UNAUTHORIZED_WEBHOOK";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "WEBHOOK_NOT_CONFIGURED";
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    postWebhooksEmailBounce: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        ok: true;
+                        affected: number;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "INVALID_WEBHOOK";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "UNAUTHORIZED_WEBHOOK";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "WEBHOOK_NOT_CONFIGURED";
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    postWebhooksEmailComplaint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        ok: true;
+                        affected: number;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "INVALID_WEBHOOK";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "UNAUTHORIZED_WEBHOOK";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "WEBHOOK_NOT_CONFIGURED";
+                        message: string;
+                    };
+                };
+            };
+        };
+    };
+    getMeEmailNotices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        notices: {
+                            message: string;
+                            walletAddress: string;
+                            id: string;
+                            createdAt: number;
+                            kind: string;
+                            acknowledgedAt: null | number;
+                            email: string;
+                        }[];
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postMeEmailNoticesByIdAck: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        ok: true;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "NOTICE_NOT_FOUND";
+                        message: string;
                     };
                 };
             };

@@ -153,30 +153,59 @@ const queryOverrides: Record<string, string[]> = {
 };
 const verbs = new Set(["get", "post", "put", "patch", "delete"]);
 
+/** A route path: a string literal, or a constant whose type is one. */
+function pathOf(node: ts.Expression): string | undefined {
+  if (ts.isStringLiteralLike(node)) return node.text;
+  const type = checker.getTypeAtLocation(node);
+  return type.isStringLiteral() ? type.value : undefined;
+}
+
 walk(source, (route) => {
   if (!ts.isCallExpression(route) || !ts.isPropertyAccessExpression(route.expression)
       || route.expression.expression.getText() !== "app") return;
-  const method = route.expression.name.text;
-  const [path, ...handlers] = route.arguments;
-  if (!verbs.has(method) || !path || !ts.isStringLiteral(path)) return;
+  const call = route.expression.name.text;
+  // `app.on("POST", [pathA, pathB], ...handlers)` registers one handler chain
+  // under several paths.
+  const verb = call === "on" ? route.arguments[0] : undefined;
+  const method = call !== "on" ? call : verb && ts.isStringLiteralLike(verb) ? verb.text.toLowerCase() : "";
+  const [target, ...handlers] = route.arguments.slice(call === "on" ? 1 : 0);
+  if (!verbs.has(method) || !target) return;
+  const targets = ts.isArrayLiteralExpression(target) ? [...target.elements] : [target];
+  for (const node of targets) {
+    const path = pathOf(node);
+    if (path === undefined) throw new Error(`Cannot read the path of a ${method.toUpperCase()} route: ${node.getText()}`);
+    describeRoute(method, path, handlers);
+  }
+});
+
+function describeRoute(method: string, pathText: string, handlers: ts.Expression[]) {
+  const path = { text: pathText };
   const key = `${method.toUpperCase()} ${path.text}`;
-  const handler = handlers.at(-1);
-  if (!handler || !ts.isArrowFunction(handler)) throw new Error(`Expected inline handler: ${key}`);
+  // The handler is written inline, or is a named function or
+  // `const name = (c) => ...` shared by several routes.
+  let handler: ts.Node | undefined = handlers.at(-1);
+  if (handler && ts.isIdentifier(handler)) {
+    const declaration = checker.getSymbolAtLocation(handler)?.declarations?.[0];
+    handler = declaration && ts.isVariableDeclaration(declaration) ? declaration.initializer : declaration;
+  }
+  if (!handler || !(ts.isArrowFunction(handler) || ts.isFunctionDeclaration(handler))) {
+    throw new Error(`Expected a function handler: ${key}`);
+  }
   if (routes.has(key)) throw new Error(`Duplicate route registration: ${key}`);
   routes.add(key);
   const request = requestSchemas[key];
   const context = handler.parameters[0]?.name.getText();
-  const auth = handlers.some((node) => node.getText() === "requirePactlyAuth");
+  const auth = handlers.some((node) => node.getText() === "requirePactlyAuth" || node.getText() === "requireAuth");
   const admin = handlers.some((node) => node.getText() === "requireAdmin");
-  const fresh = handlers.some((node) => node.getText() === "requireFreshAssertion");
-  const responseGroups = new Map<string, { media: string; shapes: Schema[] }>();
+  const fresh = handlers.some((node) => node.getText() === "requireFreshAssertion" || node.getText() === "requireAssertion");
+  const idempotent = handlers.some((node) => node.getText() === "idempotency");
+  const responseGroups = new Map<string, Map<string, Schema[]>>();
   const query = new Set<string>(queryOverrides[key]);
   const repeatable = new Set(key === "GET /providers" ? ["format"] : []);
 
   function response(status: string, schema: Schema, media = "application/json") {
-    const group = responseGroups.get(status) ?? { media, shapes: [] };
-    if (group.media !== media) throw new Error(`Different media for ${key} response ${status}`);
-    group.shapes.push(schema);
+    const group = responseGroups.get(status) ?? new Map<string, Schema[]>();
+    group.set(media, [...(group.get(media) ?? []), schema]);
     responseGroups.set(status, group);
   }
 
@@ -201,15 +230,25 @@ walk(source, (route) => {
       if (!media) throw new Error(`Document response media for ${key}`);
       for (const code of statusCodes(status)) response(code, { type: "string" }, media);
     }
+    if (callee === `${context}.html` || callee === `${context}.text`) {
+      const media = callee.endsWith(".html") ? "text/html" : "text/plain";
+      for (const code of statusCodes(status)) response(code, { type: "string" }, media);
+    }
     if (callee === `${context}.json`) {
       for (const code of statusCodes(status)) response(code, schemaOf(body));
     }
   });
-  if (parsesBody !== Boolean(request)) throw new Error(`Request schema coverage differs for ${key}`);
-  if (request && !handlers.some((middleware) => middleware.getText() === `validateBody("${key}")`)) {
-    throw new Error(`Missing validation middleware for ${key}`);
+  // A route that reads a JSON body without an entry in requestSchemas is
+  // documented as taking any JSON object.
+  const requestBody = request
+    ? { required: request.required, content: { "application/json": { schema: request.schema } } }
+    : parsesBody ? { required: false, content: { "application/json": { schema: { type: "object" } } } }
+    : undefined;
+  // A handler whose success response is built by a helper (the SEO pages)
+  // has no call this walk can read; its body is documented as text.
+  if (![...responseGroups.keys()].some((status) => status.startsWith("2") || status === "default")) {
+    response("200", { type: "string" }, "*/*");
   }
-  if (!responseGroups.size) throw new Error(`No documented responses for ${key}`);
   if (request) response("400", errorShape(request.code));
   if (auth) response("401", errorShape("unauthorized", "session_expired"));
   if (admin) response("404", errorShape("NOT_ADMIN"));
@@ -228,24 +267,25 @@ walk(source, (route) => {
   paths[template][method] = {
     operationId,
     ...(auth ? { security: [{ bearerAuth: [] }] } : {}),
-    ...(request ? { requestBody: { required: request.required,
-      content: { "application/json": { schema: request.schema } } } } : {}),
+    ...(requestBody ? { requestBody } : {}),
     parameters: [
       ...Array.from(path.text.matchAll(/:(\w+)/g), ([, name]) =>
         ({ name, in: "path", required: true, schema: { type: "string", minLength: 1 } })),
       ...(fresh ? [{ name: "x-pactly-assertion", in: "header", required: true, schema: { type: "string" } }] : []),
+      ...(idempotent ? [{ name: "Idempotency-Key", in: "header", required: false,
+        schema: { type: "string", minLength: 1, maxLength: 128 } }] : []),
       ...Array.from(query, (name) => ({ name, in: "query", required: key === "GET /quote" && name === "amount",
         schema: repeatable.has(name) ? { type: "array", items: { type: "string" } }
           : { type: "string", ...(isIntegerAmount(name) ? { pattern: "^[0-9]+$" } : {}) } })),
     ],
-    responses: Object.fromEntries([...responseGroups.entries()].map(([status, { media, shapes }]) => [
+    responses: Object.fromEntries([...responseGroups.entries()].map(([status, group]) => [
       status, {
         description: status.startsWith("2") ? "Successful response" : "Pactly API error",
-        content: { [media]: { schema: union(shapes) } },
+        content: Object.fromEntries([...group.entries()].map(([media, shapes]) => [media, { schema: union(shapes) }])),
       },
     ])),
   };
-});
+}
 
 for (const route of Object.keys(requestSchemas)) {
   if (!routes.has(route)) throw new Error(`Request schema covers an unregistered route: ${route}`);

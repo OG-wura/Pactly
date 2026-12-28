@@ -1,6 +1,9 @@
-import type { AnySchemaObject } from "ajv";
-
-type Schema = AnySchemaObject;
+/**
+ * Request body schemas for the OpenAPI document. They are documentation
+ * input for `scripts/generateOpenApi.ts` only: no route validates against
+ * them, each handler keeps its own checks.
+ */
+type Schema = Record<string, unknown>;
 const text: Schema = { type: "string" };
 const requiredText: Schema = { type: "string", minLength: 1 };
 const integer: Schema = { type: "integer" };
@@ -37,11 +40,6 @@ export const requestSchemas: Record<string, ReturnType<typeof body>> = {
   "POST /auth/passkey/register/options": body(object({ displayName: text }, []), "invalid_request", false),
   "POST /auth/passkey/register/verify": body(object({ registrationId: requiredText, response: jsonObject })),
   "POST /auth/passkey/login/verify": body(object({ loginId: requiredText, response: jsonObject })),
-  "POST /auth/passkey-kit/submit": body(object({ xdr: requiredText })),
-  "POST /auth/passkey-kit/session": body(object({
-    contractId: requiredText,
-    credential: object({ id: text, publicKey: text, transports: array(text) }, ["id", "publicKey"]),
-  }, ["contractId"])),
   "POST /auth/assertion/verify": body(object({ assertionId: requiredText, response: jsonObject })),
   "POST /me/sign": body(object({ unsignedXdr: requiredText, passkeyContractId: text }, ["unsignedXdr"])),
   "PUT /me/provider/rules": body(object({
