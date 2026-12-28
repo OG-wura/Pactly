@@ -21,6 +21,7 @@ import type { ListEscrowsParams, ListEscrowsResponse } from "@trustless-work/esc
 import type BetterSqlite3 from "better-sqlite3";
 
 import type { AnchorFetchLike } from "./anchor/http.js";
+import type { Clock } from "./clock.js";
 import type { Db } from "./db/client.js";
 import { releaseJobLease } from "./db/jobs.js";
 import { buildJobRegistry, type JobDefinition } from "./jobs/registry.js";
@@ -64,12 +65,17 @@ export interface RunnerMaintenanceOptions {
  * optional overrides choosing a production default are now required. */
 export interface RunnerDependencies {
   db: Db;
+  /** Injectable wall clock supplied by `composition.ts` or test helpers. */
+  clock: Clock;
   log: (message: string) => void;
   reconciler: ReconcilerDependencies;
   /** Registry interval override. Omitted means the registry default. */
   reconcilerIntervalMs?: number;
   /** Registry interval override. Omitted means the registry default. */
   holdExpiryIntervalMs?: number;
+  /** Overrides the purge job interval (issue #266). Omitted means the
+   * registry default. */
+  purgeIntervalMs?: number;
   anchorPollIntervalMs?: number;
   anchorFetch: AnchorFetchLike | undefined;
   ttlKeeperIntervalMs?: number;
@@ -180,11 +186,12 @@ function resolveJobs(dependencies: RunnerDependencies): JobDefinition[] {
 }
 
 function resolveRegistryJobs(dependencies: RunnerDependencies): JobDefinition[] {
-  const { db, log } = dependencies;
+  const { db, clock, log } = dependencies;
   return (
     dependencies.jobs ??
     buildJobRegistry({
       db,
+      clock,
       log,
       listEscrows: dependencies.reconciler.listEscrows,
       reconcilerConfigComplete: dependencies.reconciler.configComplete,
@@ -197,6 +204,7 @@ function resolveRegistryJobs(dependencies: RunnerDependencies): JobDefinition[] 
       ...(dependencies.ttlKeeperIntervalMs !== undefined ? { ttlKeeperIntervalMs: dependencies.ttlKeeperIntervalMs } : {}),
       ttlKeeperEnabled: dependencies.ttlKeeperEnabled,
       runTtlKeeper: dependencies.runTtlKeeper,
+      ...(dependencies.purgeIntervalMs !== undefined ? { purgeIntervalMs: dependencies.purgeIntervalMs } : {}),
       ...(dependencies.bookingId !== undefined ? { bookingId: dependencies.bookingId } : {}),
       ...(dependencies.skipReconcile !== undefined ? { skipReconcile: dependencies.skipReconcile } : {}),
       ...(dependencies.eventWorkerIntervalMs !== undefined ? { eventWorkerIntervalMs: dependencies.eventWorkerIntervalMs } : {}),
@@ -225,6 +233,7 @@ function schedulerOptions(dependencies: RunnerDependencies): SchedulerOptions {
   return {
     owner: dependencies.owner,
     log: dependencies.log,
+    clock: dependencies.clock,
     now: dependencies.now,
     random: dependencies.random,
     ...(dependencies.leaseMs !== undefined ? { leaseMs: () => dependencies.leaseMs! } : {}),
@@ -317,11 +326,12 @@ export async function runRunnerTicksOnce(options: RunJobsOnceOptions): Promise<R
   const { db, log } = options;
   const jobs = resolveJobs(options);
   const scheduler = schedulerOptions(options);
-  const clock = options.now;
-  const deadline = clock() + (options.budgetMs ?? 10_000);
+  const budgetMs = options.budgetMs ?? 10_000;
+  const nowMs = options.now;
+  const deadline = nowMs() + budgetMs;
   const result: RunJobsOnceResult = { ran: [], skipped: [] };
   for (const job of jobs) {
-    const remaining = deadline - clock();
+    const remaining = Math.min(budgetMs, deadline - nowMs());
     if (remaining <= 0) {
       result.skipped.push(job.name);
       continue;

@@ -25,6 +25,7 @@ export const idempotencyResponses = sqliteTable("idempotency_responses", {
   bodyHash: text("body_hash").notNull(),
   status: integer("status"),
   responseBody: text("response_body"),
+  /** UTC epoch seconds. */
   expiresAt: integer("expires_at").notNull(),
 }, (table) => [
   primaryKey({ columns: [table.walletAddress, table.key] }),
@@ -69,6 +70,7 @@ export const providerApplications = sqliteTable("provider_applications", {
   depositRateBps: integer("deposit_rate_bps").notNull(),
   cancellationWindowHours: integer("cancellation_window_hours").notNull(),
   state: text("state", { enum: PROVIDER_APPLICATION_STATES }).notNull().default("pending"),
+  /** UTC epoch milliseconds. */
   decisionAt: integer("decision_at"),
   decisionByWallet: text("decision_by_wallet"),
   rejectionReason: text("rejection_reason"),
@@ -76,6 +78,7 @@ export const providerApplications = sqliteTable("provider_applications", {
    * public profile -- the applicant-facing text is `rejectionReason`.
    * Null when no note is set (clearing a note stores null, not ""). */
   adminNote: text("admin_note"),
+  /** UTC epoch milliseconds. */
   createdAt: integer("created_at").notNull(),
 });
 
@@ -133,6 +136,7 @@ export const providerProfiles = sqliteTable("provider_profiles", {
    * not found, and `holdSlot` refuses it, so it cannot take new bookings.
    * `suspensionReason` is the latest reason an admin gave. Existing
    * bookings are never touched.
+   * UTC epoch milliseconds.
    */
   suspendedAt: integer("suspended_at"),
   suspensionReason: text("suspension_reason"),
@@ -159,6 +163,7 @@ export const providerProfiles = sqliteTable("provider_profiles", {
    * A client cancelling, a refund, or a dispute with any other reason never
    * touches it. */
   providerCancellationCount: integer("provider_cancellation_count").notNull().default(0),
+  /** UTC epoch milliseconds. */
   createdAt: integer("created_at").notNull(),
 }, (table) => [
   // Issue #261: discover reads approved, unsuspended shops only -- a
@@ -221,6 +226,7 @@ export const availabilitySlots = sqliteTable(
      * clears this back to `null` rather than inserting a second row for
      * it (the unique pair below still names one row per start time). */
     withdrawnAt: integer("withdrawn_at"),
+    /** UTC epoch milliseconds. */
     createdAt: integer("created_at").notNull(),
     /** Issue #359: whose calendar this slot is on; null is the shop's own
      * default calendar. At most one slot per (shop, calendar, start): see the
@@ -258,6 +264,7 @@ export const providerClosedDates = sqliteTable(
       .notNull()
       .references(() => providerProfiles.id),
     date: text("date").notNull(),
+    /** UTC epoch milliseconds. */
     createdAt: integer("created_at").notNull(),
   },
   (table) => [primaryKey({ columns: [table.providerProfileId, table.date] })],
@@ -279,11 +286,20 @@ export type BalanceState = (typeof BALANCE_STATES)[number];
  * and the client-facing views read this reason to say so plainly. */
 export const HOLD_RELEASE_REASONS = [
   "shop-closed-date",
+  "expiry",
   "transfer-failed",
   "transfer-expired",
   "transfer-refunded",
 ] as const;
 export type HoldReleaseReason = (typeof HOLD_RELEASE_REASONS)[number];
+
+export const FUND_LEDGER_KINDS = [
+  "booking-allocation",
+  "withdrawal-reservation",
+  "withdrawal-completed",
+  "withdrawal-failed",
+] as const;
+export type FundLedgerKind = (typeof FUND_LEDGER_KINDS)[number];
 
 /**
  * A booking, matched to the on-chain `booking_id` (AD-13's ULID, stored
@@ -348,6 +364,10 @@ export const bookings = sqliteTable("bookings", {
   /** Optional client contact email for post-release shop mailto drafts.
    * Never required for booking; never shown on the public proof page. */
   clientEmail: text("client_email"),
+  /** Issue #267: keyed HMAC of the normalized `client_email` (see
+   * `fieldCrypto.ts`), maintained on every write so an equality lookup by
+   * email never needs the plain value. `null` exactly when the email is. */
+  clientEmailHash: text("client_email_hash"),
   /** The token contract the deposit is denominated in (C... or G...). */
   tokenAddress: text("token_address").notNull(),
   /** Integer string, smallest unit (AD-7); the amount locked on chain. */
@@ -403,6 +423,16 @@ export const bookings = sqliteTable("bookings", {
    * on re-lock; persists even if deposit later fails.
    */
   anchorQuoteId: text("anchor_quote_id"),
+  /** Firm quote sell amount (fiat the client transfers), buy amount (USDC),
+   * fee, fee asset, and expiry in epoch seconds. `anchorQuoteIndicative` is
+   * 1 when the anchor offered no firm quote and the deposit used the
+   * indicative price instead. */
+  anchorQuoteSellAmount: text("anchor_quote_sell_amount"),
+  anchorQuoteBuyAmount: text("anchor_quote_buy_amount"),
+  anchorQuoteFee: text("anchor_quote_fee"),
+  anchorQuoteFeeAsset: text("anchor_quote_fee_asset"),
+  anchorQuoteExpiresAt: integer("anchor_quote_expires_at"),
+  anchorQuoteIndicative: integer("anchor_quote_indicative").notNull().default(0),
   /**
    * Issue #6: the in-flight first-deploy claim's own token. `lockDeposit`
    * takes this claim with one conditioned `UPDATE` *before* it calls the
@@ -453,6 +483,9 @@ export const bookings = sqliteTable("bookings", {
    */
   holdReleasedAt: integer("hold_released_at"),
   holdReleaseReason: text("hold_release_reason", { enum: HOLD_RELEASE_REASONS }),
+  /** Set once this booking's own completed anchor transfer is no longer
+   * committed to an open hold, so the client can reuse or return the USDC. */
+  holdTransferCompleted: integer("hold_transfer_completed", { mode: "boolean" }).notNull().default(false),
   /**
    * Story 3.4: the unsigned deploy XDR `lockDeposit` built for the
    * currently-persisted `escrowContractId`, stored so a retried `lock` call
@@ -485,6 +518,15 @@ export const bookings = sqliteTable("bookings", {
    * client has now committed a real signature and needs time to complete
    * funding. UTC epoch seconds. */
   deploySubmittedAt: integer("deploy_submitted_at"),
+  /** Issue #265: UTC epoch seconds a signed fund transaction was relayed.
+   * Mirrors `deploySubmittedAt`: while set with `escrowState` still `null`
+   * the fund outcome is unconfirmed, so hold expiry must not release. */
+  fundSubmittedAt: integer("fund_submitted_at"),
+  /** Issue #266: UTC epoch seconds this booking reached a final escrow
+   * state (`released`/`refunded`); the retention clock's start. `null` for
+   * rows that were already final before this column existed -- purge falls
+   * back to the slot start for those. */
+  finalStateAt: integer("final_state_at"),
   /**
    * Story 3.6: one stored `txHash` per completion/release/resolution action
    * this booking has ever built, each set the moment its own unsigned XDR
@@ -692,6 +734,7 @@ export const bookings = sqliteTable("bookings", {
    * the submit route only relays that exact envelope. */
   swapBuiltHash: text("swap_built_hash"),
 
+  /** UTC epoch milliseconds. */
   createdAt: integer("created_at").notNull(),
 }, (table) => [
   // Issue #261 -- every index here is mirrored in `migrations.ts`'s
@@ -700,6 +743,7 @@ export const bookings = sqliteTable("bookings", {
   index("idx_bookings_staff_id").on(table.staffId),
   index("idx_bookings_client_wallet").on(table.clientWalletAddress, table.escrowState, table.holdExpiresAt),
   index("idx_bookings_provider_state").on(table.providerProfileId, table.escrowState),
+  index("idx_bookings_client_email_hash").on(table.clientEmailHash),
   // Open escrows only: the reconcile poll and the double-sale detector.
   index("idx_bookings_open_escrow")
     .on(table.escrowState, table.holdExpiresAt)
@@ -718,6 +762,7 @@ export const reviews = sqliteTable("reviews", {
   clientWalletAddress: text("client_wallet_address").notNull(),
   rating: integer("rating").notNull(),
   comment: text("comment").notNull().default(""),
+  /** UTC epoch seconds. */
   createdAt: integer("created_at").notNull(),
   /** Issue #358: the shop's one public reply, editable for a short window. */
   replyText: text("reply_text"),
@@ -763,7 +808,7 @@ export const shopEmbedOrigins = sqliteTable(
  * own plain-language state (see `services/cashOut.ts`); `anchorStatus`
  * keeps the anchor's raw value for polling and support.
  */
-export const CASH_OUT_STATES = ["awaiting_signature", "confirming", "waiting", "sent", "paid_out", "failed"] as const;
+export const CASH_OUT_STATES = ["awaiting_signature", "confirming", "waiting", "sent", "paid_out", "failed", "expired"] as const;
 export type CashOutState = (typeof CASH_OUT_STATES)[number];
 
 export const cashOuts = sqliteTable("cash_outs", {
@@ -786,15 +831,28 @@ export const cashOuts = sqliteTable("cash_outs", {
   moreInfoUrl: text("more_info_url"),
   /** Hash of the unsigned payment built for this cash-out (submit binding). */
   paymentBuiltHash: text("payment_built_hash"),
-  /** Issue #249: when the built transfer's own time bounds expire. */
+  /** Issue #256: the exact unsigned envelope returned to the provider, so a
+   * repeated start can hand back the same envelope instead of building a
+   * second one. Null for rows created before this change. */
+  paymentBuiltXdr: text("payment_built_xdr"),
+  /** Issue #256: UTC epoch seconds when the built envelope's time bounds
+   * pass. Past this, the row can be resumed with a fresh envelope for the
+   * same anchor transaction. Null for legacy rows (treated as expired). */
   paymentBuiltExpiresAt: integer("payment_built_expires_at"),
+  /** Issue #256: amount reserved against the provider's available balance
+   * while this cash-out is waiting for a signature/transfer. Null once it
+   * is sent, cancelled, failed, expired or paid out. Null on legacy open
+   * rows, which are treated as reserving their full amount. */
+  reservedAmount: text("reserved_amount"),
   /** Issue #249: when the signed transfer was relayed (views expose
    * `"confirming"` while it is set and the chain result is not yet known). */
   paymentSubmittedAt: integer("payment_submitted_at"),
   /** Issue #249: last caller-triggered "check again" attempt. */
   reconcileAttemptedAt: integer("reconcile_attempted_at"),
   paymentTxHash: text("payment_tx_hash"),
+  /** UTC epoch seconds. */
   createdAt: integer("created_at").notNull(),
+  /** UTC epoch seconds. */
   updatedAt: integer("updated_at").notNull(),
   /** UTC epoch seconds -- set once the payment is confirmed on chain. */
   sentAt: integer("sent_at"),
@@ -804,6 +862,22 @@ export const cashOuts = sqliteTable("cash_outs", {
   needsReauth: integer("needs_reauth").notNull().default(0),
 });
 
+/** Double-entry-facing ledger for Pactly-accounted USDC. Booking allocations
+ * prevent an open hold from using funds already committed elsewhere; withdrawal
+ * reservations prevent a return and a new booking from sharing the same USDC.
+ */
+export const fundLedger = sqliteTable("fund_ledger", {
+  id: text("id").primaryKey(),
+  walletAddress: text("wallet_address").notNull(),
+  kind: text("kind", { enum: FUND_LEDGER_KINDS }).notNull(),
+  amount: text("amount").notNull(),
+  bookingId: text("booking_id"),
+  withdrawalId: text("withdrawal_id"),
+  createdAt: integer("created_at").notNull(),
+}, (table) => [
+  index("idx_fund_ledger_wallet").on(table.walletAddress, table.createdAt),
+]);
+
 /** One row per observed anchor status change, written once, with the
  * status it replaced so a live view can replay the sequence. */
 export const anchorStatusTransitions = sqliteTable("anchor_status_transitions", {
@@ -812,6 +886,7 @@ export const anchorStatusTransitions = sqliteTable("anchor_status_transitions", 
   subjectId: text("subject_id").notNull(),
   previousStatus: text("previous_status"),
   status: text("status").notNull(),
+  /** UTC epoch seconds. */
   createdAt: integer("created_at").notNull(),
 });
 
@@ -827,7 +902,9 @@ export const anchorStatusTransitions = sqliteTable("anchor_status_transitions", 
  */
 export const usedChallengeNonces = sqliteTable("used_challenge_nonces", {
   nonce: text("nonce").primaryKey(),
+  /** UTC epoch milliseconds. */
   expiresAt: integer("expires_at").notNull(),
+  /** UTC epoch milliseconds. */
   usedAt: integer("used_at").notNull(),
 }, (table) => [
   index("idx_used_challenge_nonces_expires_at").on(table.expiresAt),
@@ -836,10 +913,13 @@ export const usedChallengeNonces = sqliteTable("used_challenge_nonces", {
 export const pactlySessions = sqliteTable("pactly_sessions", {
   id: text("id").primaryKey(),
   walletAddress: text("wallet_address").notNull(),
+  /** UTC epoch milliseconds. */
   createdAt: integer("created_at").notNull(),
+  /** UTC epoch milliseconds. */
   lastSeenAt: integer("last_seen_at").notNull(),
   device: text("device").notNull(),
   renewalHash: text("renewal_hash").notNull().unique(),
+  /** UTC epoch milliseconds. */
   revokedAt: integer("revoked_at"),
 }, (table) => [
   index("idx_pactly_sessions_wallet").on(table.walletAddress),
@@ -864,6 +944,7 @@ export const anchorJwts = sqliteTable("anchor_jwts", {
   jwt: text("jwt").notNull(),
   /** Epoch milliseconds, decoded from the anchor's own JWT `exp` claim. */
   expiresAt: integer("expires_at").notNull(),
+  /** UTC epoch milliseconds. */
   updatedAt: integer("updated_at").notNull(),
 });
 
@@ -875,6 +956,7 @@ export const anchorJwts = sqliteTable("anchor_jwts", {
 export const eventWorkerState = sqliteTable("event_worker_state", {
   id: integer("id").primaryKey(),
   cursor: text("cursor"),
+  /** UTC epoch milliseconds. */
   updatedAt: integer("updated_at").notNull(),
 });
 
@@ -888,6 +970,7 @@ export const reindexProgress = sqliteTable("reindex_progress", {
   contractId: text("contract_id").notNull(),
   latestLedger: integer("latest_ledger").notNull(),
   oldestLedger: integer("oldest_ledger").notNull(),
+  /** UTC epoch milliseconds. */
   updatedAt: integer("updated_at").notNull(),
 });
 
@@ -915,6 +998,7 @@ export const processedEvents = sqliteTable(
      * anomaly (the I/O matrix's "unknown booking id" row) rather than
      * inventing one. */
     isAnomaly: integer("is_anomaly", { mode: "boolean" }).notNull().default(false),
+    /** UTC epoch milliseconds. */
     processedAt: integer("processed_at").notNull(),
   },
   (table) => [primaryKey({ columns: [table.bookingId, table.eventType] })],
@@ -975,6 +1059,7 @@ export const escrowProcessedEvents = sqliteTable(
      * gates re-processing lives in `escrowReconcilerWatermarks` below. */
     ledgerSeq: text("ledger_seq").notNull(),
     isAnomaly: integer("is_anomaly", { mode: "boolean" }).notNull().default(false),
+    /** UTC epoch milliseconds. */
     processedAt: integer("processed_at").notNull(),
   },
   (table) => [primaryKey({ columns: [table.contractId, table.lifecycleAction] })],
@@ -993,6 +1078,7 @@ export const escrowProcessedEvents = sqliteTable(
 export const escrowReconcilerWatermarks = sqliteTable("escrow_reconciler_watermarks", {
   contractId: text("contract_id").primaryKey(),
   lastLedgerSeq: text("last_ledger_seq").notNull(),
+  /** UTC epoch milliseconds. */
   updatedAt: integer("updated_at").notNull(),
 });
 
@@ -1028,6 +1114,7 @@ export const escrowDisputeResolutions = sqliteTable("escrow_dispute_resolutions"
    * signed transaction lands with once submitted, so this row names exactly
    * the allocation Pactly signed. */
   txHash: text("tx_hash").notNull(),
+  /** UTC epoch seconds. */
   decidedAt: integer("decided_at").notNull(),
 });
 
@@ -1063,6 +1150,7 @@ export const users = sqliteTable("users", {
   encryptedSecret: text("encrypted_secret").notNull(),
   funded: integer("funded", { mode: "boolean" }).notNull().default(false),
   usdcTrustline: integer("usdc_trustline", { mode: "boolean" }).notNull().default(false),
+  /** UTC epoch milliseconds. */
   createdAt: integer("created_at").notNull(),
 });
 
@@ -1080,6 +1168,7 @@ export const passkeyCredentials = sqliteTable("passkey_credentials", {
   counter: integer("counter").notNull().default(0),
   /** JSON-encoded array of transport hints (`["internal"]`, ...). */
   transports: text("transports").notNull().default("[]"),
+  /** UTC epoch milliseconds. */
   createdAt: integer("created_at").notNull(),
   /** Count of failed passkey prompt attempts. Reset on successful sign-in. */
   failedAttempts: integer("failed_attempts").notNull().default(0),
@@ -1106,6 +1195,7 @@ export const providerBreaks = sqliteTable(
     weekday: integer("weekday").notNull(),
     startMinute: integer("start_minute").notNull(),
     endMinute: integer("end_minute").notNull(),
+    /** UTC epoch milliseconds. */
     createdAt: integer("created_at").notNull(),
   },
   (table) => [unique().on(table.providerProfileId, table.weekday, table.startMinute)],
@@ -1288,6 +1378,7 @@ export const savedShops = sqliteTable(
     providerProfileId: text("provider_profile_id")
       .notNull()
       .references(() => providerProfiles.id),
+    /** UTC epoch seconds. */
     createdAt: integer("created_at").notNull(),
   },
   (table) => [unique().on(table.clientWalletAddress, table.providerProfileId)],
@@ -1326,6 +1417,18 @@ export const waitlistEntries = sqliteTable(
     date: text("date").notNull(),
     /** Optional note from the client, capped at 300 characters. */
     note: text("note"),
+    /** Issue #265: `waiting` until a freed slot is offered to this entry,
+     * then `offered` for a time-limited first claim, then `claimed` once
+     * the client actually holds the slot. An unclaimed offer returns the
+     * entry to `waiting` (with `lastOfferedSlotId` set, so the same slot is
+     * not immediately re-offered to the same client). */
+    status: text("status", { enum: ["waiting", "offered", "claimed"] }).notNull().default("waiting"),
+    /** The slot currently offered to this entry, while `status` is `offered`. */
+    offeredSlotId: text("offered_slot_id").references(() => availabilitySlots.id),
+    /** UTC epoch seconds the current offer lapses. */
+    offerExpiresAt: integer("offer_expires_at"),
+    /** The most recent slot whose offer to this entry lapsed unclaimed. */
+    lastOfferedSlotId: text("last_offered_slot_id"),
     /** UTC epoch seconds. */
     createdAt: integer("created_at").notNull(),
   },
@@ -1333,6 +1436,7 @@ export const waitlistEntries = sqliteTable(
     unique().on(table.providerProfileId, table.clientWalletAddress, table.date),
     index("idx_waitlist_entries_provider_date").on(table.providerProfileId, table.date),
     index("idx_waitlist_entries_client").on(table.clientWalletAddress),
+    index("idx_waitlist_offered_slot").on(table.offeredSlotId, table.status),
   ],
 );
 
@@ -1460,7 +1564,7 @@ export const escrowEvents = sqliteTable("escrow_events", {
    * provider's wallet on this booking. */
   walletAddress: text("wallet_address").notNull(),
   /** `lock` | `release` | `dispute` | `resolve`. */
-  type: text("type", { enum: ["lock", "release", "dispute", "resolve", "deposit-received"] }).notNull(),
+  type: text("type", { enum: ["lock", "release", "dispute", "resolve", "deposit-received", "funds-available"] }).notNull(),
   /** UTC epoch seconds -- the event's own wall-clock when it was recorded. */
   createdAt: integer("created_at").notNull(),
 }, (table) => [
@@ -1493,6 +1597,49 @@ export const jobs = sqliteTable("jobs", {
 });
 
 /**
+ * Issue #266: one summary row per purge table per run -- table name, rows
+ * affected and the cutoff used, never any removed value. Written by
+ * `../jobs/purge.ts`; a dry run writes nothing here.
+ */
+export const purgeSummaries = sqliteTable("purge_summaries", {
+  id: text("id").primaryKey(),
+  /** Epoch milliseconds the purge ran. */
+  runAt: integer("run_at").notNull(),
+  tableName: text("table_name").notNull(),
+  rowsAffected: integer("rows_affected").notNull(),
+  /** Epoch milliseconds: rows at or before this were eligible. */
+  cutoffAt: integer("cutoff_at").notNull(),
+});
+
+export type PurgeSummaryRow = typeof purgeSummaries.$inferSelect;
+
+/**
+ * Issue #265: the in-app event a matched waitlist client receives. Kept
+ * apart from `escrow_events` because there is no booking yet -- the event
+ * names the shop, slot and claim deadline instead. `GET /me/events` merges
+ * these into the wallet's timeline.
+ */
+export const waitlistEvents = sqliteTable("waitlist_events", {
+  id: text("id").primaryKey(),
+  walletAddress: text("wallet_address").notNull(),
+  providerProfileId: text("provider_profile_id")
+    .notNull()
+    .references(() => providerProfiles.id),
+  slotId: text("slot_id").references(() => availabilitySlots.id),
+  /** UTC epoch seconds the offered slot starts. */
+  slotStartsAt: integer("slot_starts_at").notNull(),
+  /** The waitlist date (`YYYY-MM-DD`) the offer belongs to. */
+  date: text("date").notNull(),
+  type: text("type", { enum: ["waitlist-offer"] }).notNull().default("waitlist-offer"),
+  /** UTC epoch seconds the first claim lapses. */
+  offerExpiresAt: integer("offer_expires_at").notNull(),
+  /** UTC epoch seconds. */
+  createdAt: integer("created_at").notNull(),
+}, (table) => [index("idx_waitlist_events_wallet").on(table.walletAddress, table.createdAt)]);
+
+export type WaitlistEventRow = typeof waitlistEvents.$inferSelect;
+
+/**
  * Singleton row for the Trustless Work circuit breaker. Serverless
  * invocations share this row through the restored SQLite database so a
  * new process per request still sees the same open/half-open/closed state.
@@ -1501,8 +1648,10 @@ export const trustlessWorkCircuit = sqliteTable("trustless_work_circuit", {
   id: text("id").primaryKey(),
   state: text("state").notNull(),
   consecutiveFailures: integer("consecutive_failures").notNull(),
+  /** UTC epoch milliseconds. */
   openedAtMs: integer("opened_at_ms"),
   probeInFlight: integer("probe_in_flight").notNull(),
+  /** UTC epoch milliseconds. */
   lastReconcileAtMs: integer("last_reconcile_at_ms"),
 });
 
@@ -1511,13 +1660,16 @@ export const custodialSignatureAudit = sqliteTable("custodial_signature_audit", 
   walletAddress: text("wallet_address").notNull(),
   classification: text("classification").notNull(),
   transactionHash: text("transaction_hash").notNull(),
+  /** UTC epoch seconds. */
   signedAt: integer("signed_at").notNull(),
 });
 
 export const walletLoginFailures = sqliteTable("wallet_login_failures", {
   bucket: text("bucket").primaryKey(),
   count: integer("count").notNull(),
+  /** UTC epoch milliseconds. */
   blockedUntil: integer("blocked_until").notNull(),
+  /** UTC epoch milliseconds. */
   expiresAt: integer("expires_at").notNull(),
 });
 
@@ -1546,10 +1698,15 @@ export const emailAddresses = sqliteTable("email_addresses", {
   normalizedEmail: text("normalized_email").notNull(),
   locale: text("locale").notNull().default("en"),
   confirmationToken: text("confirmation_token"),
+  /** UTC epoch seconds. */
   tokenExpiresAt: integer("token_expires_at"),
+  /** UTC epoch seconds. */
   verifiedAt: integer("verified_at"),
+  /** UTC epoch seconds. */
   createdAt: integer("created_at").notNull(),
+  /** UTC epoch seconds. */
   lastSentAt: integer("last_sent_at"),
+  /** UTC epoch seconds. */
   disabledAt: integer("disabled_at"),
   disabledReason: text("disabled_reason"),
   unsubscribeToken: text("unsubscribe_token").notNull(),
@@ -1565,6 +1722,7 @@ export const emailPreferences = sqliteTable(
   {
     walletAddress: text("wallet_address").notNull(),
     kind: text("kind").notNull(),
+    /** UTC epoch seconds. */
     unsubscribedAt: integer("unsubscribed_at").notNull(),
   },
   (table) => [primaryKey({ columns: [table.walletAddress, table.kind] })],
@@ -1576,7 +1734,9 @@ export const emailNotices = sqliteTable("email_notices", {
   email: text("email").notNull(),
   kind: text("kind").notNull(),
   message: text("message").notNull(),
+  /** UTC epoch seconds. */
   createdAt: integer("created_at").notNull(),
+  /** UTC epoch seconds. */
   acknowledgedAt: integer("acknowledged_at"),
 }, (table) => [
   index("idx_email_notices_wallet").on(table.walletAddress),
@@ -1592,7 +1752,156 @@ export type EmailNoticeRow = typeof emailNotices.$inferSelect;
 export const cacheEntries = sqliteTable("cache_entries", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
+  /** UTC epoch milliseconds. */
   fetchedAtMs: integer("fetched_at_ms").notNull(),
   freshForMs: integer("fresh_for_ms").notNull(),
   maxStaleMs: integer("max_stale_ms").notNull(),
 });
+
+export type TimestampUnit = "seconds" | "ms";
+
+export interface PersistedTimestampColumn {
+  table: string;
+  column: string;
+  unit: TimestampUnit;
+}
+
+/**
+ * Authoritative registry of every persisted timestamp column and its unit
+ * (mirrored in `docs/TIMESTAMP_UNITS.md` and checked by `test/clock.test.ts`).
+ * Any new timestamp column added to this schema must be registered here with
+ * its explicit unit so no column mixes or omits units.
+ */
+export const PERSISTED_TIMESTAMP_COLUMNS: readonly PersistedTimestampColumn[] = [
+  { table: "idempotency_responses", column: "expires_at", unit: "seconds" },
+  { table: "provider_applications", column: "decision_at", unit: "ms" },
+  { table: "provider_applications", column: "created_at", unit: "ms" },
+  { table: "provider_profiles", column: "suspended_at", unit: "ms" },
+  { table: "provider_profiles", column: "notice_end_date", unit: "seconds" },
+  { table: "provider_profiles", column: "created_at", unit: "ms" },
+  { table: "shop_staff", column: "created_at", unit: "seconds" },
+  { table: "shop_staff", column: "deactivated_at", unit: "seconds" },
+  { table: "availability_slots", column: "starts_at", unit: "seconds" },
+  { table: "availability_slots", column: "withdrawn_at", unit: "seconds" },
+  { table: "availability_slots", column: "created_at", unit: "ms" },
+  { table: "provider_closed_dates", column: "created_at", unit: "ms" },
+  { table: "bookings", column: "cancel_deadline", unit: "seconds" },
+  { table: "bookings", column: "escrow_reconciled_at", unit: "seconds" },
+  { table: "bookings", column: "escrow_reconcile_attempted_at", unit: "seconds" },
+  { table: "bookings", column: "escrow_lock_claimed_at", unit: "seconds" },
+  { table: "bookings", column: "hold_expires_at", unit: "seconds" },
+  { table: "bookings", column: "hold_released_at", unit: "seconds" },
+  { table: "bookings", column: "deploy_submitted_at", unit: "seconds" },
+  { table: "bookings", column: "fund_submitted_at", unit: "seconds" },
+  { table: "bookings", column: "final_state_at", unit: "seconds" },
+  { table: "bookings", column: "escrow_complete_submitted_at", unit: "seconds" },
+  { table: "bookings", column: "escrow_approve_submitted_at", unit: "seconds" },
+  { table: "bookings", column: "escrow_release_submitted_at", unit: "seconds" },
+  { table: "bookings", column: "escrow_dispute_submitted_at", unit: "seconds" },
+  { table: "bookings", column: "escrow_resolve_submitted_at", unit: "seconds" },
+  { table: "bookings", column: "balance_payment_built_expires_at", unit: "seconds" },
+  { table: "bookings", column: "balance_payment_submitted_at", unit: "seconds" },
+  { table: "bookings", column: "balance_payment_reconcile_attempted_at", unit: "seconds" },
+  { table: "bookings", column: "in_person_balance_corrected_at", unit: "seconds" },
+  { table: "bookings", column: "anchor_deposit_expires_at", unit: "seconds" },
+  { table: "bookings", column: "anchor_deposit_updated_at", unit: "seconds" },
+  { table: "bookings", column: "anchor_quote_expires_at", unit: "seconds" },
+  { table: "bookings", column: "verified_session_counted_at", unit: "seconds" },
+  { table: "bookings", column: "provider_cancellation_counted_at", unit: "seconds" },
+  { table: "bookings", column: "conflicted_at", unit: "seconds" },
+  { table: "bookings", column: "arrived_at", unit: "seconds" },
+  { table: "bookings", column: "declined_at", unit: "seconds" },
+  { table: "bookings", column: "client_reminder_shown_at", unit: "seconds" },
+  { table: "bookings", column: "provider_reminder_shown_at", unit: "seconds" },
+  { table: "bookings", column: "swap_expires_at", unit: "seconds" },
+  { table: "bookings", column: "created_at", unit: "ms" },
+  { table: "reviews", column: "created_at", unit: "seconds" },
+  { table: "reviews", column: "reply_at", unit: "seconds" },
+  { table: "reviews", column: "reply_updated_at", unit: "seconds" },
+  { table: "reviews", column: "hidden_at", unit: "seconds" },
+  { table: "review_reports", column: "created_at", unit: "seconds" },
+  { table: "shop_embed_origins", column: "created_at", unit: "seconds" },
+  { table: "cash_outs", column: "payment_built_expires_at", unit: "seconds" },
+  { table: "cash_outs", column: "payment_submitted_at", unit: "seconds" },
+  { table: "cash_outs", column: "reconcile_attempted_at", unit: "seconds" },
+  { table: "cash_outs", column: "created_at", unit: "seconds" },
+  { table: "cash_outs", column: "updated_at", unit: "seconds" },
+  { table: "cash_outs", column: "sent_at", unit: "seconds" },
+  { table: "cash_outs", column: "cancelled_at", unit: "seconds" },
+  { table: "fund_ledger", column: "created_at", unit: "seconds" },
+  { table: "anchor_status_transitions", column: "created_at", unit: "seconds" },
+  { table: "used_challenge_nonces", column: "expires_at", unit: "ms" },
+  { table: "used_challenge_nonces", column: "used_at", unit: "ms" },
+  { table: "pactly_sessions", column: "created_at", unit: "ms" },
+  { table: "pactly_sessions", column: "last_seen_at", unit: "ms" },
+  { table: "pactly_sessions", column: "revoked_at", unit: "ms" },
+  { table: "anchor_jwts", column: "expires_at", unit: "ms" },
+  { table: "anchor_jwts", column: "updated_at", unit: "ms" },
+  { table: "event_worker_state", column: "updated_at", unit: "ms" },
+  { table: "reindex_progress", column: "updated_at", unit: "ms" },
+  { table: "processed_events", column: "processed_at", unit: "ms" },
+  { table: "chain_event_anomalies", column: "first_seen_at", unit: "ms" },
+  { table: "conflict_warning_pairs", column: "first_seen_at", unit: "ms" },
+  { table: "conflict_warning_pairs", column: "last_logged_at", unit: "ms" },
+  { table: "escrow_processed_events", column: "processed_at", unit: "ms" },
+  { table: "escrow_reconciler_watermarks", column: "updated_at", unit: "ms" },
+  { table: "escrow_dispute_resolutions", column: "decided_at", unit: "seconds" },
+  { table: "users", column: "created_at", unit: "ms" },
+  { table: "passkey_credentials", column: "created_at", unit: "ms" },
+  { table: "passkey_credentials", column: "failures_reset_at", unit: "ms" },
+  { table: "provider_breaks", column: "created_at", unit: "ms" },
+  { table: "webauthn_challenges", column: "expires_at", unit: "ms" },
+  { table: "admin_decision_audit", column: "decided_at", unit: "ms" },
+  { table: "audit_log", column: "created_at", unit: "ms" },
+  { table: "escrow_dispute_openings", column: "opened_at", unit: "seconds" },
+  { table: "escrow_dispute_openings", column: "withdrawn_at", unit: "seconds" },
+  { table: "escrow_dispute_openings", column: "confirmed_at", unit: "seconds" },
+  { table: "escrow_anomalies", column: "first_seen_at", unit: "ms" },
+  { table: "escrow_anomalies", column: "last_seen_at", unit: "ms" },
+  { table: "escrow_anomalies", column: "resolved_at", unit: "ms" },
+  { table: "escrow_anomalies", column: "acknowledged_at", unit: "ms" },
+  { table: "slot_conflict_reports", column: "first_seen_at", unit: "seconds" },
+  { table: "slot_conflict_reports", column: "last_seen_at", unit: "seconds" },
+  { table: "saved_shops", column: "created_at", unit: "seconds" },
+  { table: "shop_reports", column: "created_at", unit: "seconds" },
+  { table: "waitlist_entries", column: "created_at", unit: "seconds" },
+  { table: "waitlist_entries", column: "offer_expires_at", unit: "seconds" },
+  { table: "waitlist_events", column: "slot_starts_at", unit: "seconds" },
+  { table: "waitlist_events", column: "offer_expires_at", unit: "seconds" },
+  { table: "waitlist_events", column: "created_at", unit: "seconds" },
+  { table: "purge_summaries", column: "run_at", unit: "ms" },
+  { table: "purge_summaries", column: "cutoff_at", unit: "ms" },
+  { table: "escrow_contract_deployments", column: "deployed_at", unit: "seconds" },
+  { table: "stream_events", column: "created_at", unit: "ms" },
+  { table: "notifications", column: "next_attempt_at", unit: "ms" },
+  { table: "notifications", column: "last_attempt_at", unit: "ms" },
+  { table: "notifications", column: "delivered_at", unit: "ms" },
+  { table: "notifications", column: "created_at", unit: "ms" },
+  { table: "notification_preferences", column: "updated_at", unit: "ms" },
+  { table: "reconciler_anomalies", column: "acknowledged_at", unit: "seconds" },
+  { table: "reconciler_anomalies", column: "created_at", unit: "ms" },
+  { table: "escrow_events", column: "created_at", unit: "seconds" },
+  { table: "jobs", column: "lease_expires_at", unit: "ms" },
+  { table: "jobs", column: "next_run_at", unit: "ms" },
+  { table: "jobs", column: "last_started_at", unit: "ms" },
+  { table: "jobs", column: "last_finished_at", unit: "ms" },
+  { table: "jobs", column: "last_succeeded_at", unit: "ms" },
+  { table: "jobs", column: "last_error_at", unit: "ms" },
+  { table: "trustless_work_circuit", column: "opened_at_ms", unit: "ms" },
+  { table: "trustless_work_circuit", column: "last_reconcile_at_ms", unit: "ms" },
+  { table: "custodial_signature_audit", column: "signed_at", unit: "seconds" },
+  { table: "wallet_login_failures", column: "blocked_until", unit: "ms" },
+  { table: "wallet_login_failures", column: "expires_at", unit: "ms" },
+  { table: "email_addresses", column: "token_expires_at", unit: "seconds" },
+  { table: "email_addresses", column: "verified_at", unit: "seconds" },
+  { table: "email_addresses", column: "created_at", unit: "seconds" },
+  { table: "email_addresses", column: "last_sent_at", unit: "seconds" },
+  { table: "email_addresses", column: "disabled_at", unit: "seconds" },
+  { table: "email_preferences", column: "unsubscribed_at", unit: "seconds" },
+  { table: "email_notices", column: "created_at", unit: "seconds" },
+  { table: "email_notices", column: "acknowledged_at", unit: "seconds" },
+  { table: "cache_entries", column: "fetched_at_ms", unit: "ms" },
+  { table: "booking_series", column: "first_starts_at", unit: "seconds" },
+  { table: "booking_series", column: "hold_expires_at", unit: "seconds" },
+  { table: "booking_series", column: "created_at", unit: "ms" },
+] as const;

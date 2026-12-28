@@ -492,7 +492,12 @@ export interface InPersonBalance {
   correctedAt: number | null;
 }
 
-export interface MyBookingsResponse {
+export interface PaginatedResponse<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+export interface MyBookingsResponse extends PaginatedResponse<ClientBookingListItem> {
   bookings: ClientBookingListItem[];
 }
 
@@ -502,7 +507,7 @@ export interface ProviderTrustlineStatus {
   hasTrustline: boolean | null;
 }
 
-export interface ProviderBookingsResponse {
+export interface ProviderBookingsResponse extends PaginatedResponse<ProviderBookingListItem> {
   bookings: ProviderBookingListItem[];
   trustline: ProviderTrustlineStatus;
 }
@@ -522,7 +527,7 @@ export interface EscrowEvent {
   createdAt: number;
 }
 
-export interface MyEventsResponse {
+export interface MyEventsResponse extends PaginatedResponse<EscrowEvent> {
   events: EscrowEvent[];
 }
 
@@ -628,7 +633,7 @@ export interface PendingDisputeListItem {
   pendingAction: PendingActionKind;
 }
 
-export interface AdminDisputesResponse {
+export interface AdminDisputesResponse extends PaginatedResponse<AdminDisputeListItem> {
   disputes: AdminDisputeListItem[];
   /** Issue #247: submitted but unconfirmed. */
   pending?: PendingDisputeListItem[];
@@ -732,6 +737,8 @@ export interface QuoteResponse {
   /** UTC epoch seconds at which the quote stops being honoured. */
   expiresAt: number;
   spreadApplied: true;
+  /** Public price reads are indicative, not a reserved firm quote. */
+  indicative?: boolean;
 }
 
 /** `GET /rate`'s response -- TRY per 1 USDC as a decimal string (e.g.
@@ -743,6 +750,7 @@ export interface RateResponse {
   decimals: number;
   /** UTC epoch seconds. */
   quotedAt: number;
+  indicative?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -784,6 +792,16 @@ export interface LocalDepositView {
   amountInAsset?: string;
   amountOutAsset?: string;
   amountFeeAsset?: string;
+  /** Fiat amount to transfer. */
+  sellAmount?: string;
+  /** UTC epoch seconds at which the reserved firm quote expires. */
+  quoteExpiresAt?: number;
+  /** The anchor offered no firm quote; `sellAmount` is not reserved. */
+  indicative?: boolean;
+  /** The figure ran out (or is about to); the client must accept a new one. */
+  needsNewQuote?: boolean;
+  /** A late transfer credited less than the deposit. */
+  shortfall?: boolean;
 }
 
 export interface NeedsIdentityResult {
@@ -838,6 +856,27 @@ export interface AnchorChallengeResponse {
 }
 
 // ---------------------------------------------------------------------------
+// Issue #255: unallocated account funds.
+// ---------------------------------------------------------------------------
+
+export interface AccountResponse {
+  walletAddress: string;
+  displayName: string;
+  funded: boolean;
+  usdcTrustline: boolean;
+  unallocatedBalance: string;
+  unallocated: {
+    balance: string;
+    unallocated: string;
+    unallocatedBalance: string;
+    asset: string;
+    hasTrustline: boolean;
+    belowWithdrawalMinimum: boolean;
+    withdrawalMinimum?: string;
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Issue #1 (Story 2.3): provider cash-out. Mirrors
 // `backend/src/services/cashOut.ts`'s view shapes.
 // ---------------------------------------------------------------------------
@@ -860,7 +899,7 @@ export interface CashOutBalance {
   limits?: CashOutLimits;
 }
 
-export type CashOutStatus = "awaiting_signature" | "confirming" | "waiting" | "sent" | "paid_out" | "failed";
+export type CashOutStatus = "awaiting_signature" | "confirming" | "waiting" | "sent" | "paid_out" | "failed" | "expired";
 
 export interface CashOutView {
   id: string;
@@ -875,6 +914,15 @@ export interface CashOutView {
   sentAt?: number;
   reason?: string;
   stale?: boolean;
+  needsReauth?: boolean;
+  /** Issue #256: amount currently reserved by this row, if still open. */
+  reservedAmount?: string;
+  /** Issue #256: UTC epoch seconds when the built envelope expires. */
+  paymentExpiresAt?: number;
+  /** Issue #256: the panel can offer a resume when the envelope expired. */
+  canResume?: boolean;
+  /** Issue #256: the panel can offer cancel until the transfer is sent. */
+  canCancel?: boolean;
   needsIdentity?: true;
   fields?: Sep12Field[];
   existing?: Record<string, unknown>;
@@ -957,7 +1005,7 @@ export interface OwnProviderApplicationResponse {
   application: ProviderApplication;
 }
 
-export interface AdminApplicationsResponse {
+export interface AdminApplicationsResponse extends PaginatedResponse<AdminProviderApplication> {
   applications: AdminProviderApplication[];
 }
 
@@ -1023,8 +1071,8 @@ export interface ShopReport {
   };
 }
 
-export interface ShopReportsListResponse {
-  reports: ShopReport[];
+export interface ShopReportsListResponse extends PaginatedResponse<ShopReportListItem> {
+  reports: ShopReportListItem[];
 }
 
 // ---------------------------------------------------------------------------

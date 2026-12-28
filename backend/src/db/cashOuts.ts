@@ -4,7 +4,7 @@
  * provider can never address another provider's row -- the service turns a
  * missing row into the same `404 CASH_OUT_NOT_FOUND` either way.
  */
-import { and, desc, eq, isNotNull, isNull, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, notInArray } from "drizzle-orm";
 
 import type { Db, DbOrTx } from "./client.js";
 import { cashOuts, type CashOutState } from "./schema.js";
@@ -26,7 +26,9 @@ export interface NewCashOut {
   status: CashOutState;
   moreInfoUrl?: string | null;
   paymentBuiltHash?: string | null;
+  paymentBuiltXdr?: string | null;
   paymentBuiltExpiresAt?: number | null;
+  reservedAmount?: string | null;
   paymentSubmittedAt?: number | null;
   reconcileAttemptedAt?: number | null;
   createdAt: number;
@@ -124,7 +126,9 @@ export interface CashOutPatch {
   reason?: string | null;
   moreInfoUrl?: string | null;
   paymentBuiltHash?: string | null;
+  paymentBuiltXdr?: string | null;
   paymentBuiltExpiresAt?: number | null;
+  reservedAmount?: string | null;
   paymentSubmittedAt?: number | null;
   reconcileAttemptedAt?: number | null;
   paymentTxHash?: string | null;
@@ -156,6 +160,7 @@ export function releaseCashOutBuiltHashSync(
   db.update(cashOuts)
     .set({
       paymentBuiltHash: null,
+      paymentBuiltXdr: null,
       paymentBuiltExpiresAt: null,
       paymentSubmittedAt: null,
       ...(options.status !== undefined ? { status: options.status } : {}),
@@ -176,7 +181,9 @@ export function markCashOutSentSync(db: DbOrTx, id: string, txHash: string, sent
       paymentTxHash: txHash,
       sentAt,
       reason: null,
+      reservedAmount: null,
       paymentBuiltHash: null,
+      paymentBuiltXdr: null,
       paymentBuiltExpiresAt: null,
       paymentSubmittedAt: null,
       reconcileAttemptedAt: null,

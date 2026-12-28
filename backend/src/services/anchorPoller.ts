@@ -4,6 +4,7 @@
  *
  * Overlap is prevented by the `anchor-poll` job lease in `jobs/registry.ts`.
  */
+import { clockFromMsFn, systemClock, type Clock } from "../clock.js";
 import { fetchSep6Transaction, type Sep6Transaction } from "../anchor/sep6-deposit.js";
 import { fetchSep24Transaction } from "../anchor/sep24.js";
 import type { AnchorFetchLike } from "../anchor/http.js";
@@ -21,9 +22,12 @@ import { getCashOutById, updateCashOutSync, type CashOutRow } from "../db/cashOu
 import type { Db } from "../db/client.js";
 import { recordEscrowEventForBothParties } from "../db/escrowEvents.js";
 import { getProviderProfileById } from "../db/providerProfiles.js";
-import type { HoldReleaseReason } from "../db/schema.js";
+import { bookings, type HoldReleaseReason } from "../db/schema.js";
+import { eq } from "drizzle-orm";
 import { getFreshAnchorJwt } from "./auth.js";
+import { insertFundLedgerSync } from "../db/fundLedger.js";
 import { HOLD_DURATION_SECONDS } from "./booking.js";
+import { capHoldToQuote } from "./depositQuote.js";
 
 export const ANCHOR_POLL_CALL_CAP = 8;
 export const MAX_HOLD_EXTENSION_SECONDS = 60 * 60;
@@ -31,8 +35,15 @@ const FINAL_DEPOSIT = new Set(["completed", "error", "expired", "refunded", "no_
 
 export interface AnchorPollDeps {
   fetchImpl?: AnchorFetchLike;
+  clock?: Clock;
   now?: () => number;
   callCap?: number;
+}
+
+function resolveAnchorPollClock(deps: AnchorPollDeps): Clock {
+  if (deps.now) return clockFromMsFn(deps.now);
+  if (deps.clock) return deps.clock;
+  return systemClock;
 }
 
 function pollIntervalSeconds(ageSeconds: number): number {
@@ -75,7 +86,7 @@ function holdStillExtendable(booking: BookingRow, nowSeconds: number): boolean {
 async function extendPendingHold(db: Db, booking: BookingRow, nowSeconds: number): Promise<void> {
   if (!holdStillExtendable(booking, nowSeconds)) return;
   const cap = Math.floor(booking.createdAt / 1000) + MAX_HOLD_EXTENSION_SECONDS;
-  const nextExpiry = Math.min(nowSeconds + HOLD_DURATION_SECONDS, cap);
+  const nextExpiry = capHoldToQuote(booking, Math.min(nowSeconds + HOLD_DURATION_SECONDS, cap));
   if (booking.holdExpiresAt === null || nextExpiry > booking.holdExpiresAt) {
     await extendHoldExpiresAt(db, booking.id, nextExpiry);
   }
@@ -138,6 +149,19 @@ async function applyDepositStatus(
       if (fresh.holdExpiresAt === null || nextExpiry > fresh.holdExpiresAt) {
         await extendHoldExpiresAt(db, fresh.id, nextExpiry);
       }
+    } else {
+      await db.update(bookings).set({ holdTransferCompleted: true }).where(eq(bookings.id, fresh.id));
+      const lapsedProfile = await getProviderProfileById(db, fresh.providerProfileId);
+      if (lapsedProfile) {
+        await recordEscrowEventForBothParties(
+          db,
+          fresh.id,
+          fresh.clientWalletAddress,
+          lapsedProfile.walletAddress,
+          "funds-available",
+          nowSeconds,
+        );
+      }
     }
     return;
   }
@@ -158,8 +182,14 @@ async function applyDepositStatus(
 async function applyCashOutStatus(db: Db, row: CashOutRow, anchorStatus: string, nowSeconds: number, message?: string): Promise<void> {
   let status = row.status;
   if (anchorStatus === "completed") status = "paid_out";
+  // Issue #256: an anchor transaction that expired before any transfer was
+  // relayed is expired. A relayed transfer keeps the #249 path below, and
+  // the built hash stays on the row either way so the payment reconciler
+  // can still find a transfer that landed.
+  else if (anchorStatus === "expired" && !row.paymentTxHash && row.paymentSubmittedAt === null) status = "expired";
   else if (releaseReason(anchorStatus)) status = row.paymentTxHash ? "sent" : "failed";
-  else status = row.paymentTxHash ? "sent" : "waiting";
+  else if (row.paymentTxHash) status = "sent";
+  else status = row.status === "awaiting_signature" ? "awaiting_signature" : "waiting";
   const isTerminal = status === "paid_out" || status === "failed" || status === "expired";
 
   // Same write and audit entry as the cash-out view's own refresh.
@@ -174,11 +204,19 @@ async function applyCashOutStatus(db: Db, row: CashOutRow, anchorStatus: string,
             ? (message ?? "The bank transfer expired.")
             : null,
       moreInfoUrl: row.moreInfoUrl,
-      ...(isTerminal
-        ? { reservedAmount: null, paymentBuiltHash: null, paymentBuiltXdr: null, paymentBuiltExpiresAt: null }
-        : {}),
+      ...(isTerminal ? { reservedAmount: null, paymentBuiltXdr: null } : {}),
       updatedAt: nowSeconds,
     });
+    if (status === "failed" || status === "expired") {
+      insertFundLedgerSync(tx, {
+        walletAddress: row.providerWalletAddress,
+        kind: "withdrawal-failed",
+        amount: row.amount,
+        bookingId: null,
+        withdrawalId: row.id,
+        createdAt: nowSeconds,
+      });
+    }
     if (status !== row.status && isTerminal) {
       appendAuditEntrySync(tx, {
         actorWallet: null,
@@ -202,7 +240,7 @@ async function applyCashOutStatus(db: Db, row: CashOutRow, anchorStatus: string,
 }
 
 export async function pollAnchorTransfersOnce(db: Db, deps: AnchorPollDeps = {}): Promise<{ calls: number }> {
-  const nowMs = deps.now?.() ?? Date.now();
+  const nowMs = resolveAnchorPollClock(deps).nowMs();
   let calls = 0;
   const cap = deps.callCap ?? ANCHOR_POLL_CALL_CAP;
   const deposits = await listOpenAnchorDeposits(db);
@@ -256,7 +294,7 @@ export async function refreshDepositFromAnchor(
   token: string,
   deps: AnchorPollDeps = {},
 ): Promise<void> {
-  const nowMs = deps.now?.() ?? Date.now();
+  const nowMs = resolveAnchorPollClock(deps).nowMs();
   const tx = await fetchSep6Transaction(booking.anchorDepositId as string, token, { fetchImpl: deps.fetchImpl });
   await applyDepositStatus(db, booking, tx.status, nowMs, tx);
 }

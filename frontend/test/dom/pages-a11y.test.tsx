@@ -14,7 +14,7 @@ import { createFakeWallet, TEST_SESSION } from "../harness/fakeWallet.js";
 import {
   FUTURE_SLOT,
   makeAdminDisputesResponse,
-  makeBookingView,
+  makeHeldBookingView,
   makeCategory,
   makeClientBookingListItem,
   makeHold,
@@ -45,7 +45,7 @@ test("booking page passes the accessibility audit", async () => {
     .on("GET", "/quote", () => ({ body: makeQuote() }))
     .on("GET", "/rate", () => ({ body: makeRate() }))
     .on("POST", "/bookings/hold", () => ({ body: makeHold() }))
-    .on("GET", "/bookings/b1", () => ({ body: makeBookingView() }));
+    .on("GET", "/bookings/b1", () => ({ body: makeHeldBookingView() }));
   cleanups.push(api.install());
   const wallet = createFakeWallet();
   cleanups.push(wallet.restore);
@@ -60,8 +60,9 @@ test("booking page passes the accessibility audit", async () => {
 });
 
 test("my bookings page passes the accessibility audit", async () => {
+  const item = makeClientBookingListItem();
   const api = createFakeApi()
-    .on("GET", "/me/bookings", () => ({ body: { bookings: [makeClientBookingListItem()] } }))
+    .on("GET", "/me/bookings", () => ({ body: { items: [item], nextCursor: null, bookings: [item] } }))
     .on("GET", "/rate", () => ({ body: makeRate() }));
   cleanups.push(api.install());
   const wallet = createFakeWallet();
@@ -76,9 +77,10 @@ test("my bookings page passes the accessibility audit", async () => {
 });
 
 test("panel bookings page passes the accessibility audit", async () => {
+  const item = makeProviderBookingListItem();
   const api = createFakeApi()
     .on("GET", "/me/provider/bookings", () => ({
-      body: { bookings: [makeProviderBookingListItem()], trustline: { hasTrustline: true } },
+      body: { items: [item], nextCursor: null, bookings: [item], trustline: { hasTrustline: true } },
     }))
     .on("GET", "/me/provider", () => ({ body: makeProviderProfile() }))
     .on("GET", "/me/provider/deposit-week-totals", () => ({

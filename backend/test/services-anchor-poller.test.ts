@@ -68,6 +68,7 @@ function router(state: { txStatus: string; calls: number; fail?: boolean }): Anc
       return json(200, { assets: [{ asset: `stellar:USDC:${USDC_ISSUER}` }, { asset: "iso4217:TRY" }] });
     }
     if (parsed.pathname === "/sep38/price") return json(200, { buy_amount: "97.51" });
+    if (parsed.pathname === "/sep38/quote") return json(404, { error: "not found" });
     if (parsed.pathname === "/sep6/info") return json(200, { deposit: { USDC: { enabled: true } }, withdraw: { USDC: { enabled: true } } });
     if (parsed.pathname === "/sep12/customer") return json(200, { status: "ACCEPTED" });
     if (parsed.pathname === "/sep6/deposit") {

@@ -7,6 +7,7 @@ import "./testConfigEnv.js";
 import { sessionJwt } from "./helpers.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { eq } from "drizzle-orm";
 import { Account, Keypair, TransactionBuilder, WebAuth } from "@stellar/stellar-sdk";
 
 import { createTestApp } from "./appHelper.js";
@@ -16,10 +17,12 @@ import { resetUsdcAssetCacheForTests } from "../src/anchor/usdc.js";
 import type { AnchorFetchLike } from "../src/anchor/http.js";
 import { upsertAnchorJwt } from "../src/db/anchorJwts.js";
 import { replaceFutureSlots } from "../src/db/availabilitySlots.js";
-import { holdSlot } from "../src/services/booking.js";
+import { holdSlot, lockDeposit } from "../src/services/booking.js";
 import { pollAnchorTransfersOnce } from "../src/services/anchorPoller.js";
 import { getBookingById } from "../src/db/bookings.js";
-import { closeDatabase, openTestDatabase, seedProviderProfile } from "./helpers.js";
+import { bookings } from "../src/db/schema.js";
+import type { EscrowAdapter } from "../src/escrow/interface.js";
+import { closeDatabase, openTestDatabase, seedProviderProfile, USDC_READY_WALLET_DEPS } from "./helpers.js";
 
 const NETWORK = "Test SDF Network ; September 2015";
 const HOME = "tr-mock-anchor.fly.dev";
@@ -67,17 +70,17 @@ const DEPOSIT_OPEN_BODY = {
   amount_in: "97.51",
 };
 
-function transactionBody(status: string) {
+function transactionBody(status: string, id = "dep-1", amountOut = "2.0000000") {
   return {
     transaction: {
-      id: "dep-1",
+      id,
       status,
       more_info_url: `https://${HOME}/sep6/tx/dep-1`,
       amount_in: "97.51",
       amount_in_asset: "iso4217:TRY",
       ...(status === "completed"
         ? {
-            amount_out: "2.0000000",
+            amount_out: amountOut,
             amount_fee: "0.0500000",
             amount_out_asset: `stellar:USDC:${USDC_ISSUER}`,
             amount_fee_asset: `stellar:USDC:${USDC_ISSUER}`,
@@ -92,6 +95,13 @@ interface RouterState {
   depositCalls: number;
   simulateCalls: number;
   lastDepositAmount?: string;
+  /** Issue #253: the firm quote the anchor hands out, and what it was asked. */
+  quoteCalls?: number;
+  lastQuoteId?: string;
+  quoteStatus?: number;
+  quoteSellAmount?: string;
+  quoteExpiresAtMs?: number;
+  amountOut?: string;
   minAmount?: string;
   maxAmount?: string;
   depositStatus?: number;
@@ -125,6 +135,19 @@ function makeRouter(anchorServer: Keypair, state: RouterState): AnchorFetchLike 
     if (parsed.pathname === "/sep38/price") {
       return json(200, { buy_amount: "97.51" });
     }
+    if (parsed.pathname === "/sep38/quote") {
+      state.quoteCalls = (state.quoteCalls ?? 0) + 1;
+      if (state.quoteStatus) return json(state.quoteStatus, { error: "amount outside limits" });
+      const request = JSON.parse(init?.body ?? "{}") as { buy_amount: string };
+      return json(200, {
+        id: `quote-${state.quoteCalls}`,
+        price: "487.55",
+        sell_amount: state.quoteSellAmount ?? "97.51",
+        buy_amount: request.buy_amount,
+        expires_at: new Date(state.quoteExpiresAtMs ?? Date.now() + 3_600_000).toISOString(),
+        fee: { total: "0.10", asset: "iso4217:TRY" },
+      });
+    }
     if (parsed.pathname === "/sep6/info") {
       const usdc: Record<string, unknown> = { enabled: true, authentication_required: true };
       if (state.minAmount) usdc.min_amount = state.minAmount;
@@ -150,16 +173,17 @@ function makeRouter(anchorServer: Keypair, state: RouterState): AnchorFetchLike 
       state.depositCalls += 1;
       const amount = parsed.searchParams.get("amount") ?? "";
       state.lastDepositAmount = amount;
+      state.lastQuoteId = parsed.searchParams.get("quote_id") ?? undefined;
       if (/\.\d{3,}/.test(amount)) {
         return json(400, { error: "amount supports at most 2 decimal places" });
       }
-      return json(state.depositStatus ?? 200, state.depositBody ?? DEPOSIT_OPEN_BODY);
+      return json(state.depositStatus ?? 200, state.depositBody ?? { ...DEPOSIT_OPEN_BODY, id: `dep-${state.depositCalls}` });
     }
     if (parsed.pathname === "/sep6/transaction") {
       if (state.txFail) {
         return json(503, { error: "down" });
       }
-      return json(200, transactionBody(state.txStatus));
+      return json(200, transactionBody(state.txStatus, parsed.searchParams.get("id") ?? undefined, state.amountOut));
     }
     if (parsed.pathname.endsWith("/simulate-bank-transfer")) {
       state.simulateCalls += 1;
@@ -648,6 +672,9 @@ display_decimals=2
     if (parsed.pathname === "/sep38/price") {
       return json(200, { buy_amount: "97.51" });
     }
+    if (parsed.pathname === "/sep38/quote") {
+      return json(404, { error: "not found" });
+    }
     if (parsed.pathname === "/sep12/customer") {
       return json(200, { status: "ACCEPTED" });
     }
@@ -1096,4 +1123,251 @@ test("POST /bookings/:id/deposit/local/identity rejects reserved field overrides
   } finally {
     closeDatabase(result);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Issue #253: the firm SEP-38 quote behind a local-currency deposit.
+// ---------------------------------------------------------------------------
+
+const MINUTE_MS = 60_000;
+
+/** A held booking (0.2 USDC deposit) with a signed-in client, a movable clock
+ * and the routes the booking screen calls. */
+async function withQuotedHold(
+  overrides: Partial<RouterState>,
+  run: (ctx: {
+    result: ReturnType<typeof openTestDatabase>;
+    bookingId: string;
+    state: RouterState;
+    startMs: number;
+    setNow: (ms: number) => void;
+    open: (quote?: unknown) => Promise<{ status: number; body: any }>;
+    retry: () => Promise<{ status: number; body: any }>;
+    read: () => Promise<any>;
+    poll: () => Promise<unknown>;
+    acceptedQuote: () => unknown;
+  }) => Promise<void>,
+): Promise<void> {
+  resetCaches();
+  const result = openTestDatabase();
+  try {
+    const client = Keypair.random().publicKey();
+    const hold = await seedHeldBooking(result, client);
+    const startMs = Date.now();
+    let nowMs = startMs;
+    await upsertAnchorJwt(result.db, { walletAddress: client, jwt: fakeJwt(client), expiresAt: startMs + 24 * 60 * MINUTE_MS, updatedAt: startMs });
+    const state: RouterState = { depositCalls: 0, simulateCalls: 0, txStatus: "pending_user_transfer_start", ...overrides };
+    const fetchImpl = makeRouter(Keypair.random(), state);
+    const app = createTestApp(result.db, { localDepositDeps: { fetchImpl, hasTrustline: async () => true, now: () => nowMs } });
+    const path = `/bookings/${hold.bookingId}/deposit/local`;
+    const headers = await authHeader(client);
+    const post = async (url: string, body: unknown) => {
+      const response = await app.request(url, { method: "POST", headers, body: JSON.stringify(body) });
+      return { status: response.status, body: (await response.json()) as any };
+    };
+    await run({
+      result,
+      bookingId: hold.bookingId,
+      state,
+      startMs,
+      setNow: (ms) => {
+        nowMs = ms;
+      },
+      open: (quote) => post(path, quote ? { quote } : {}),
+      retry: () => post(`${path}/retry`, {}),
+      read: async () => (await app.request(path, { headers })).json(),
+      poll: () => pollAnchorTransfersOnce(result.db, { fetchImpl, now: () => nowMs }),
+      acceptedQuote: () => ({
+        amount: "2000000",
+        quotedAt: Math.floor(nowMs / 1000),
+        fiat: { amount: "97.51", currency: "TRY" },
+      }),
+    });
+  } finally {
+    closeDatabase(result);
+  }
+}
+
+test("opening a deposit reserves a firm quote, sends its id to the anchor and stores it", async () => {
+  await withQuotedHold({ quoteSellAmount: "98.001" }, async ({ result, bookingId, state, open }) => {
+    const opened = await open();
+    assert.equal(opened.status, 200);
+    assert.equal(state.lastQuoteId, "quote-1");
+    // Rounded up to kurus, so the transfer never falls short of the quote.
+    assert.equal(state.lastDepositAmount, "98.01");
+    assert.equal(opened.body.sellAmount, "98.01");
+    assert.equal(opened.body.indicative, undefined);
+    assert.equal(opened.body.needsNewQuote, undefined);
+
+    const booking = await getBookingById(result.db, bookingId);
+    assert.equal(booking?.anchorQuoteId, "quote-1");
+    assert.equal(booking?.anchorQuoteBuyAmount, "0.2000000");
+    assert.equal(booking?.anchorQuoteFee, "0.10");
+    assert.equal(booking?.anchorQuoteFeeAsset, "iso4217:TRY");
+    assert.equal(booking?.anchorQuoteExpiresAt, opened.body.quoteExpiresAt);
+  });
+});
+
+test("an anchor without firm quotes keeps the indicative price and flags the response", async () => {
+  await withQuotedHold({ quoteStatus: 404 }, async ({ state, open, read, setNow, startMs }) => {
+    const opened = await open();
+    assert.equal(opened.status, 200);
+    assert.equal(opened.body.indicative, true);
+    assert.equal(opened.body.sellAmount, "97.51");
+    assert.equal(opened.body.quoteExpiresAt, undefined);
+    assert.equal(state.lastQuoteId, undefined);
+
+    // An indicative price ages out in a minute; that never asks for a new one.
+    setNow(startMs + 5 * MINUTE_MS);
+    assert.equal((await read()).needsNewQuote, undefined);
+  });
+});
+
+test("an amount the anchor refuses to quote opens no transfer", async () => {
+  await withQuotedHold({ quoteStatus: 400 }, async ({ state, open }) => {
+    const opened = await open();
+    assert.equal(opened.status, 409);
+    assert.equal(opened.body.code, "AMOUNT_OUT_OF_RANGE");
+    assert.equal(state.depositCalls, 0);
+  });
+});
+
+test("the runner never extends the hold past the quote, and the client is asked while it still holds", async () => {
+  await withQuotedHold({ quoteExpiresAtMs: Date.now() + 15 * MINUTE_MS }, async ({ open, read, poll, setNow, startMs }) => {
+    const opened = await open();
+    const quoteExpiresAt = opened.body.quoteExpiresAt as number;
+
+    setNow(startMs + 9 * MINUTE_MS);
+    await poll();
+    const extended = await read();
+    assert.equal(extended.holdExpiresAt, quoteExpiresAt);
+    assert.equal(extended.needsNewQuote, undefined);
+
+    setNow(startMs + 14 * MINUTE_MS);
+    await poll();
+    const ending = await read();
+    assert.equal(ending.holdExpiresAt, quoteExpiresAt);
+    assert.equal(ending.needsNewQuote, true);
+  });
+});
+
+test("accepting the new figure opens a transfer on a new quote and extends the hold", async () => {
+  await withQuotedHold({ quoteExpiresAtMs: Date.now() + 15 * MINUTE_MS }, async (ctx) => {
+    const { result, bookingId, state, open, read, poll, setNow, startMs, acceptedQuote } = ctx;
+    const opened = await open();
+    setNow(startMs + 9 * MINUTE_MS);
+    await poll();
+    setNow(startMs + 14 * MINUTE_MS);
+
+    // Without an accepted figure nothing is reserved or reopened.
+    assert.equal((await open()).body.needsNewQuote, true);
+    assert.equal(state.depositCalls, 1);
+
+    state.quoteSellAmount = "99.40";
+    state.quoteExpiresAtMs = startMs + 50 * MINUTE_MS;
+    const accepted = await open(acceptedQuote());
+    assert.equal(accepted.status, 200);
+    assert.equal(state.depositCalls, 2);
+    assert.equal(state.lastQuoteId, "quote-2");
+    assert.equal(state.lastDepositAmount, "99.40");
+    assert.equal(accepted.body.sellAmount, "99.40");
+    assert.equal(accepted.body.needsNewQuote, undefined);
+    assert.ok(accepted.body.holdExpiresAt > opened.body.quoteExpiresAt);
+
+    const booking = await getBookingById(result.db, bookingId);
+    assert.equal(booking?.anchorDepositId, "dep-2");
+    assert.equal(booking?.anchorQuoteId, "quote-2");
+    assert.equal((await read()).sellAmount, "99.40");
+  });
+});
+
+test("accepting new figures cannot hold an unpaid slot past the hold limit", async () => {
+  await withQuotedHold({ quoteExpiresAtMs: Date.now() + 58 * MINUTE_MS }, async (ctx) => {
+    const { result, bookingId, state, open, poll, setNow, startMs, acceptedQuote } = ctx;
+    await open();
+    for (let minute = 9; minute <= 54; minute += 9) {
+      setNow(startMs + minute * MINUTE_MS);
+      await poll();
+    }
+    setNow(startMs + 57 * MINUTE_MS);
+    state.quoteExpiresAtMs = startMs + 120 * MINUTE_MS;
+    const accepted = await open(acceptedQuote());
+    assert.equal(state.depositCalls, 2);
+    const booking = await getBookingById(result.db, bookingId);
+    assert.equal(accepted.body.holdExpiresAt, Math.floor(booking!.createdAt / 1000) + 3600);
+  });
+});
+
+test("accepting a new figure never replaces a bank transfer that already arrived", async () => {
+  await withQuotedHold({ quoteExpiresAtMs: Date.now() + 5 * MINUTE_MS }, async (ctx) => {
+    const { result, bookingId, state, open, read, setNow, startMs, acceptedQuote } = ctx;
+    await open();
+    setNow(startMs + 6 * MINUTE_MS);
+    assert.equal((await read()).needsNewQuote, true);
+
+    state.txStatus = "pending_anchor";
+    const accepted = await open(acceptedQuote());
+    assert.equal(accepted.status, 200);
+    assert.equal(accepted.body.status, "paying");
+    assert.equal(accepted.body.needsNewQuote, undefined);
+    assert.equal(state.depositCalls, 1);
+    assert.equal((await getBookingById(result.db, bookingId))?.anchorQuoteId, "quote-1");
+  });
+});
+
+test("a refused reopening keeps the previous transfer and its quote together", async () => {
+  await withQuotedHold({ quoteExpiresAtMs: Date.now() + 5 * MINUTE_MS }, async (ctx) => {
+    const { result, bookingId, state, open, read, setNow, startMs, acceptedQuote } = ctx;
+    await open();
+    setNow(startMs + 6 * MINUTE_MS);
+    state.depositStatus = 503;
+    assert.notEqual((await open(acceptedQuote())).status, 200);
+    const booking = await getBookingById(result.db, bookingId);
+    assert.equal(booking?.anchorDepositId, "dep-1");
+    assert.equal(booking?.anchorQuoteId, "quote-1");
+    assert.equal((await read()).needsNewQuote, true);
+  });
+});
+
+for (const { amountOut, shortfall } of [
+  { amountOut: "0.1999999", shortfall: true },
+  { amountOut: "0.2000000", shortfall: undefined },
+]) {
+  test(`a transfer completed after the quote expired crediting ${amountOut} USDC is ${shortfall ? "a shortfall" : "accepted"}`, async () => {
+    await withQuotedHold({ quoteExpiresAtMs: Date.now() + 5 * MINUTE_MS, amountOut }, async ({ state, open, read, poll, setNow, startMs }) => {
+      await open();
+      setNow(startMs + 6 * MINUTE_MS);
+      state.txStatus = "completed";
+      await poll();
+      const view = await read();
+      assert.equal(view.status, "received");
+      assert.equal(view.shortfall, shortfall);
+      assert.equal(view.needsNewQuote, undefined);
+    });
+  });
+}
+
+test("retrying a failed deposit reserves a new quote", async () => {
+  await withQuotedHold({}, async ({ result, bookingId, state, open, retry }) => {
+    await open();
+    await result.db.update(bookings).set({ anchorDepositStatus: "error" }).where(eq(bookings.id, bookingId));
+    const retried = await retry();
+    assert.equal(retried.status, 200);
+    assert.equal(state.lastQuoteId, "quote-2");
+    assert.equal((await getBookingById(result.db, bookingId))?.anchorQuoteId, "quote-2");
+  });
+});
+
+test("locking the deposit keeps the anchor's quote id over the browser's value", async () => {
+  await withQuotedHold({}, async ({ result, bookingId, open }) => {
+    await open();
+    const adapter = {
+      deploy: async () => ({ contractId: "CQUOTEDESCROW", unsignedXdr: "xdr", txHash: "hash" }),
+    } as unknown as EscrowAdapter;
+    await lockDeposit(result.db, bookingId, adapter, {
+      usdcTrustline: USDC_READY_WALLET_DEPS,
+      anchorQuoteId: "1766900000",
+    });
+    assert.equal((await getBookingById(result.db, bookingId))?.anchorQuoteId, "quote-1");
+  });
 });

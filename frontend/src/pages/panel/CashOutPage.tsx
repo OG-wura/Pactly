@@ -175,6 +175,52 @@ export function CashOutPage() {
     }
   }
 
+  async function handleResume(cashOutId: string): Promise<void> {
+    if (!session || busy) return;
+    setBusy(true);
+    setNotice(undefined);
+    try {
+      const authenticated = await ensureAnchorAuth(session);
+      if (!authenticated) return;
+      let id = cashOutId;
+      const result = await runTxPipeline({
+        action: "resume cash out",
+        build: async () => {
+          const resumed = await resumeCashOut(cashOutId, session);
+          id = resumed.cashOutId;
+          return { unsignedXdr: resumed.unsignedXdr };
+        },
+        sign: (unsignedXdr) => signXdr(unsignedXdr, session.walletAddress),
+        submit: (signedXdr) => submitCashOut(id, signedXdr, session),
+      });
+      if (result.status === "done") {
+        setNotice({ text: "Sent. Waiting for the bank to finish your payout.", alert: false });
+      } else {
+        setNotice({ text: result.failure.message, alert: true });
+      }
+      await Promise.all([cashOutsQuery.refetch(), balanceQuery.refetch()]);
+    } catch (error) {
+      setNotice({ text: cashOutErrorMessage(error), alert: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCancel(cashOutId: string): Promise<void> {
+    if (!session || busy) return;
+    setBusy(true);
+    setNotice(undefined);
+    try {
+      await cancelCashOut(cashOutId, session);
+      setNotice({ text: "Cancelled. The reserved amount is available again.", alert: false });
+      await Promise.all([cashOutsQuery.refetch(), balanceQuery.refetch()]);
+    } catch (error) {
+      setNotice({ text: cashOutErrorMessage(error), alert: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleSubmitIdentity(fields: Record<string, string>): Promise<void> {
     if (!session || identityBusy || !identity) return;
     setIdentityBusy(true);

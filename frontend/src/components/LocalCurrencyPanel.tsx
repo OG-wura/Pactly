@@ -4,6 +4,8 @@ import { ApiError } from "../api/client";
 import type { LocalDepositView } from "../api/types";
 import { TryAmount } from "./TryAmount";
 import { useTryRate } from "../api/hooks";
+import { formatFiatAmount } from "../lib/money";
+import { formatQuoteExpiry } from "../lib/quoteFreshness";
 import { useEffect } from "react";
 import { useAnnouncer } from "./Announcer";
 import { Sep12IdentityForm } from "../lib/sep12Identity";
@@ -22,6 +24,10 @@ export interface LocalCurrencyPanelProps {
   /** Issue #254: reopen the anchor's SEP-24 page if the popup was blocked
    * or closed before the transfer finished. */
   onOpenInteractive?: () => void;
+  /** Issue #253: today's figure, shown before the client accepts it. */
+  newFigure?: string;
+  /** Opens a transfer at the new figure once the reserved one ran out. */
+  onAcceptQuote?: () => void;
 }
 
 function CopyRow({ label, value }: { label: string; value: string }) {
@@ -63,12 +69,15 @@ export function LocalCurrencyPanel({
   onRetry,
   onSubmitIdentity,
   onOpenInteractive,
+  newFigure,
+  onAcceptQuote,
 }: LocalCurrencyPanelProps) {
   const { bankDetails, needsIdentity, fields, existing } = deposit;
   const interactive = deposit.rail === "sep24";
   const { currency, isFallback } = useTryRate();
   const { announce } = useAnnouncer();
   const currencyLabel = isFallback ? "local currency" : currency;
+  const quoteExpired = deposit.quoteExpiresAt !== undefined && Date.now() >= deposit.quoteExpiresAt * 1000;
   useEffect(() => {
     if (deposit.status === "failed") {
       announce(deposit.reason ?? "The transfer did not go through. Nothing was taken -- try again.", "assertive");
@@ -76,6 +85,12 @@ export function LocalCurrencyPanel({
       announce(`${deposit.statusLabel}${deposit.stale ? " · last known status" : ""}`);
     }
   }, [deposit.status, deposit.statusLabel, deposit.stale, deposit.reason, announce]);
+  useEffect(() => {
+    if (deposit.needsNewQuote) announce("The amount to transfer is running out. Accept the new amount to keep this slot.", "assertive");
+  }, [deposit.needsNewQuote, announce]);
+  useEffect(() => {
+    if (deposit.shortfall) announce("Your transfer arrived after the amount expired and is short of the deposit.", "assertive");
+  }, [deposit.shortfall, announce]);
 
   // When the anchor needs identity information, show the generated form
   // instead of bank details. Once the fields are approved, the deposit
@@ -105,8 +120,20 @@ export function LocalCurrencyPanel({
       <dl className="local-deposit__details">
         <dt>Amount</dt>
         <dd>
-          <TryAmount amount={amount} />
+          {deposit.sellAmount ? `${formatFiatAmount(deposit.sellAmount)} ${currencyLabel}` : <TryAmount amount={amount} />}
         </dd>
+        {deposit.status === "waiting" && deposit.quoteExpiresAt !== undefined && (
+          <>
+            <dt>Price</dt>
+            <dd>{formatQuoteExpiry(deposit.quoteExpiresAt)}</dd>
+          </>
+        )}
+        {deposit.status === "waiting" && deposit.indicative && (
+          <>
+            <dt>Price</dt>
+            <dd>Indicative, not reserved</dd>
+          </>
+        )}
         {!interactive && bankDetails.organization && (
           <>
             <dt>Bank</dt>
@@ -116,6 +143,23 @@ export function LocalCurrencyPanel({
         {!interactive && bankDetails.iban && <CopyRow label="IBAN" value={bankDetails.iban} />}
         {!interactive && bankDetails.reference && <CopyRow label="Reference" value={bankDetails.reference} />}
       </dl>
+      {deposit.needsNewQuote && onAcceptQuote && (
+        <>
+          <p className="local-deposit__reason" data-notice="alert">
+            {quoteExpired ? "This amount has expired." : "This amount is about to expire."}
+            {newFigure ? ` The new amount is about ${newFigure} ${currencyLabel}.` : ""} Accept it to keep this slot, unless you have
+            already sent the transfer.
+          </p>
+          <button type="button" className="button-primary" disabled={busy} onClick={onAcceptQuote}>
+            {busy ? "Updating the amount…" : "Accept the new amount"}
+          </button>
+        </>
+      )}
+      {deposit.shortfall && (
+        <p className="local-deposit__reason" data-notice="alert">
+          Your transfer arrived after the amount expired and is short of the deposit. Top up the difference in your wallet to continue.
+        </p>
+      )}
       {deposit.status === "failed" && (
         <p className="local-deposit__reason" data-notice="alert">
           {deposit.reason ?? "The transfer did not go through. Nothing was taken -- try again."}
@@ -126,7 +170,7 @@ export function LocalCurrencyPanel({
           Finish the payment on the anchor's page. This screen updates when you are done.
         </p>
       )}
-      {deposit.status === "waiting" && !interactive && (
+      {deposit.status === "waiting" && !interactive && !quoteExpired && (
         <p className="local-deposit__how">This is a sandbox bank. Confirm the {currencyLabel} send below — no real transfer is made.</p>
       )}
       {interactive && deposit.interactiveUrl && deposit.status === "waiting" && onOpenInteractive && (
@@ -137,7 +181,7 @@ export function LocalCurrencyPanel({
       {deposit.status === "paying" && (
         <p className="local-deposit__how">Your transfer is in. Pactly is confirming it — this usually takes a moment.</p>
       )}
-      {deposit.sandbox && deposit.status === "waiting" && !interactive && (
+      {deposit.sandbox && deposit.status === "waiting" && !interactive && !quoteExpired && (
         <button type="button" className="button-primary" disabled={busy} onClick={onSimulate}>
           {busy ? "Confirming…" : `Confirm ${currencyLabel} sent`}
         </button>
