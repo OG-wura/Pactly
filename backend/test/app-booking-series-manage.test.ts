@@ -284,3 +284,45 @@ test("an occurrence cannot be moved onto a sibling occurrence's slot", async () 
     closeDatabase(result);
   }
 });
+
+test("an unexpected failure while ending a series is reported without the internal error text", async () => {
+  const result = openTestDatabase();
+  try {
+    await primeUsdcAssetCache();
+    const now = Math.floor(Date.now() / 1000);
+    const first = now + 7200;
+    const providerProfileId = await seedProviderProfile(result, {
+      isApproved: true,
+      priceAmount: "10000000",
+      depositRateBps: 2000,
+      cancellationWindowHours: 1,
+    });
+    await replaceFutureSlots(result.db, providerProfileId, weeklyOccurrenceStarts(first, 2, "UTC"), now);
+    const clientWallet = `GCLIENT${randomBytes(16).toString("hex").toUpperCase()}`;
+    const adapter: EscrowAdapter = {
+      ...fakeAdapter(),
+      startDispute: async () => {
+        throw new Error("upstream said: api key sk_internal_detail rejected");
+      },
+    };
+    const app = createTestApp(result.db, { escrowAdapter: adapter });
+    const headers = await authHeader(clientWallet);
+    const series = await createSeries(app, { providerProfileId, headers, count: 2, first });
+    const lockedId = series.occurrences[0]!.bookingId;
+    lockOccurrence(result, lockedId, "funded");
+
+    const response = await app.request(`/bookings/series/${series.seriesId}/end`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ bookingIds: [lockedId] }),
+    });
+    assert.equal(response.status, 200);
+    const text = await response.text();
+    assert.doesNotMatch(text, /sk_internal_detail|upstream said/);
+    const body = JSON.parse(text) as { failed: string[]; results: Array<{ status: string; code?: string }> };
+    assert.deepEqual(body.failed, [lockedId]);
+    assert.equal(body.results[0]?.code, "END_SERIES_FAILED");
+  } finally {
+    closeDatabase(result);
+  }
+});

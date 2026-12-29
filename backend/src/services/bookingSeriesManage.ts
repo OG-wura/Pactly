@@ -285,7 +285,8 @@ export async function endBookingSeries(
             outcome: "hold",
             status: "failed",
             code: "CANCEL_HOLD_FAILED",
-            message: error instanceof Error ? error.message : String(error),
+            // An unexpected error can carry upstream or internal detail: never echo it.
+            message: "This hold could not be cancelled. Try again.",
           });
         }
       }
@@ -354,7 +355,8 @@ export async function endBookingSeries(
           outcome: classified.outcome,
           status: "failed",
           code: "END_SERIES_FAILED",
-          message: error instanceof Error ? error.message : String(error),
+          // An unexpected error can carry upstream or internal detail: never echo it.
+          message: "This occurrence could not be cancelled. Try again.",
         });
       }
     }
