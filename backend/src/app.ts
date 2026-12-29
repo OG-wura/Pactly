@@ -1667,6 +1667,7 @@ export function createApp(dependencies: AppDependencies): App {
         depositRateBps: typeof body?.depositRateBps === "number" ? body.depositRateBps : Number.NaN,
         cancellationWindowHours:
           typeof body?.cancellationWindowHours === "number" ? body.cancellationWindowHours : Number.NaN,
+        cancellationPolicy: body?.cancellationPolicy,
         minimumNoticeMinutes: typeof body?.minimumNoticeMinutes === "number" ? body.minimumNoticeMinutes : undefined,
         maxBookingDaysAhead:
           body?.maxBookingDaysAhead === null

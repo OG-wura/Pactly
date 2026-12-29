@@ -3079,6 +3079,7 @@ export interface components {
             };
             depositRateBps: number;
             cancellationWindowHours: number;
+            cancellationPolicy: components["schemas"]["CancellationPolicy"];
             minimumNoticeMinutes: number;
             maxBookingDaysAhead: null | number;
             bufferMinutes: number;
@@ -3096,6 +3097,16 @@ export interface components {
             reviewSummary: components["schemas"]["ReviewSummary"];
             viewerIsOwner?: boolean;
             staff?: components["schemas"]["PublicStaffWithSlots"][];
+        };
+        CancellationPolicy: {
+            tiers: components["schemas"]["CancellationTier"][];
+            providerCancelRefundBps: number;
+            clientNoShowRefundBps: number;
+            providerNoShowRefundBps: number;
+        };
+        CancellationTier: {
+            hoursBefore: number;
+            refundBps: number;
         };
         ProviderBreak: {
             weekday: number;
@@ -3208,6 +3219,8 @@ export interface components {
             balance: components["schemas"]["Money"];
             price: components["schemas"]["Money"];
             cancelDeadline: number;
+            cancellationPolicy: components["schemas"]["CancellationPolicy"];
+            cancellationOutcome: components["schemas"]["CancellationAmounts"];
             serverTime: number;
             provider: components["schemas"]["BookingProviderSummary"];
             intakeAnswers: components["schemas"]["IntakeAnswer"][];
@@ -3218,6 +3231,12 @@ export interface components {
         Money: {
             amount: string;
             asset: string;
+        };
+        CancellationAmounts: {
+            clientAmount: string;
+            providerAmount: string;
+            refundBps: number;
+            tierHoursBefore: null | number;
         };
         BookingProviderSummary: {
             id: string;
@@ -3359,6 +3378,8 @@ export interface components {
             slotStartsAt: null | number;
             disputeDeadline: null | number;
             cancelDeadline: number;
+            cancellationPolicy: components["schemas"]["CancellationPolicy"];
+            cancellationOutcome: components["schemas"]["CancellationAmounts"];
             serverTime: number;
             lastReconciledAt: null | number;
             entryArchived: boolean;
