@@ -895,6 +895,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/bookings/series/{id}/end/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getBookingsSeriesByIdEndPreview"];
+        put?: never;
+        post: operations["postBookingsSeriesByIdEndPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/bookings/series/{id}/end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["postBookingsSeriesByIdEnd"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/bookings/series/{id}/lock": {
         parameters: {
             query?: never;
@@ -3307,6 +3339,48 @@ export interface components {
             /** @constant */
             freeCancellationEnded?: true;
         };
+        SeriesEndPreview: {
+            seriesId: string;
+            serverTime: number;
+            occurrences: components["schemas"]["SeriesEndPreviewOccurrence"][];
+            eligibleCount: number;
+            refundCount: number;
+            forfeitCount: number;
+        };
+        SeriesEndPreviewOccurrence: {
+            bookingId: string;
+            slotStartsAt: number;
+            deposit: components["schemas"]["Money"];
+            outcome: components["schemas"]["SeriesEndOutcome"];
+            action: components["schemas"]["SeriesEndAction"];
+            eligible: boolean;
+            reason?: "disputed" | "released" | "refunded" | "expired" | "past" | "resolved" | "in-progress" | "declined" | "ended";
+            suggestedOutcome?: "split" | "refund-client" | "pay-provider";
+            escrowState: null | "locked" | "disputed" | "released" | "refunded";
+        };
+        SeriesEndOutcome: "none" | "refund" | "forfeit" | "hold";
+        SeriesEndAction: "dispute" | "none" | "cancel-hold";
+        EndBookingSeriesResult: {
+            seriesId: string;
+            serverTime: number;
+            results: components["schemas"]["SeriesEndResultItem"][];
+            succeeded: string[];
+            failed: string[];
+            skipped: string[];
+        };
+        SeriesEndResultItem: {
+            bookingId: string;
+            slotStartsAt: null | number;
+            outcome: components["schemas"]["SeriesEndOutcome"];
+            status: components["schemas"]["SeriesEndResultStatus"];
+            unsignedXdr?: string;
+            txHash?: string;
+            suggestedOutcome?: "split" | "refund-client" | "pay-provider";
+            reason?: string;
+            code?: string;
+            message?: string;
+        };
+        SeriesEndResultStatus: "failed" | "skipped" | "built" | "hold-cancelled";
         LockSeriesResult: {
             seriesId: string;
             id: string;
@@ -3327,6 +3401,15 @@ export interface components {
         };
         BookingView: {
             id: string;
+            seriesId?: null | string;
+            series?: null | {
+                id: string;
+                occurrenceCount: number;
+                intervalWeeks: number;
+                position: number;
+                previousBookingId: null | string;
+                nextBookingId: null | string;
+            };
             escrowState: null | "locked" | "disputed" | "released" | "refunded";
             resume: components["schemas"]["ResumeDescriptor"];
             lifecycle: {
@@ -3385,7 +3468,7 @@ export interface components {
             };
             nextStepLabel: string;
         };
-        ResumeStep: "locked" | "confirming" | "expired" | "hold" | "awaiting-payment" | "deploy-built" | "deploy-submitted" | "fund-built" | "terminal" | "declined";
+        ResumeStep: "locked" | "confirming" | "expired" | "hold" | "declined" | "awaiting-payment" | "deploy-built" | "deploy-submitted" | "fund-built" | "terminal";
         LockDepositResult: {
             /** @constant */
             deployed: true;
@@ -3441,6 +3524,7 @@ export interface components {
         ClientBookingListItem: {
             provider: components["schemas"]["BookingProviderSummary"];
             id: string;
+            seriesId: null | string;
             slotStartsAt: null | number;
             disputeDeadline: null | number;
             deposit: components["schemas"]["Money"];
@@ -3523,6 +3607,7 @@ export interface components {
             intakeAnswers: components["schemas"]["IntakeAnswer"][];
             inPersonBalance: null | components["schemas"]["InPersonBalanceView"];
             id: string;
+            seriesId: null | string;
             slotStartsAt: null | number;
             disputeDeadline: null | number;
             deposit: components["schemas"]["Money"];
@@ -6569,6 +6654,7 @@ export interface operations {
                             location: string;
                         };
                         slotStartsAt: null | number;
+                        series: boolean;
                         deposit: {
                             amount: string;
                             asset: string;
@@ -9001,6 +9087,316 @@ export interface operations {
                     "application/json": {
                         /** @enum {string} */
                         code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "SERIES_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getBookingsSeriesByIdEndPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesEndPreview"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "SERIES_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postBookingsSeriesByIdEndPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeriesEndPreview"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "SERIES_NOT_FOUND";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "RATE_LIMITED";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "internal_error";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+    };
+    postBookingsSeriesByIdEnd: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-pactly-assertion": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EndBookingSeriesResult"];
+                };
+            };
+            /** @description Pactly API error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code: "invalid_request";
+                        message: string;
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "unauthorized" | "session_expired";
+                        message: string;
+                        details?: {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+            /** @description Pactly API error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        code: "ASSERTION_REQUIRED" | "ASSERTION_STALE";
                         message: string;
                         details?: {
                             [key: string]: string;
