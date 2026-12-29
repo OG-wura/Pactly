@@ -64,6 +64,7 @@ import { listProviderBreaks, replaceProviderBreaks } from "../db/providerBreaks.
 import { matchesSearchPrefix, normalizeSearchText } from "../lib/searchText.js";
 import { listActiveStaffByProviders, listStaffForProvider } from "../db/shopStaff.js";
 import {
+  CANCELLATION_BASIS_POINTS,
   normalizeCancellationPolicy,
   policyFromCancellationWindow,
   resolveProviderCancellationPolicy,
@@ -307,6 +308,16 @@ export function validateProviderRules(input: ProviderRulesInput): Record<string,
     const policyErrors = validateCancellationPolicy(input.cancellationPolicy);
     if (policyErrors.length > 0) {
       details.cancellationPolicy = policyErrors.join(" ");
+    } else {
+      // A shop sets its own tiers for client cancellations only. What happens
+      // when the shop itself cancels or does not show up is not the shop's to
+      // lower: both stay a full refund to the client.
+      const supplied = input.cancellationPolicy as Record<string, unknown>;
+      for (const key of ["providerCancelRefundBps", "providerNoShowRefundBps"] as const) {
+        if (supplied[key] !== undefined && supplied[key] !== CANCELLATION_BASIS_POINTS) {
+          details.cancellationPolicy = `${key} must be ${CANCELLATION_BASIS_POINTS}: a shop cannot reduce the refund for its own cancellation or no-show.`;
+        }
+      }
     }
   }
   // When a tiered policy is supplied, its first (longest-notice) tier is the
