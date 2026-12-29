@@ -8,6 +8,27 @@ export interface Money {
   asset: string;
 }
 
+/** Issue #349: one tier of a shop's cancellation schedule. */
+export interface CancellationTier {
+  hoursBefore: number;
+  /** Client refund share in basis points (10000 = 100%). */
+  refundBps: number;
+}
+
+export interface CancellationPolicy {
+  tiers: CancellationTier[];
+  providerCancelRefundBps: number;
+  clientNoShowRefundBps: number;
+  providerNoShowRefundBps: number;
+}
+
+export interface CancellationAmounts {
+  clientAmount: string;
+  providerAmount: string;
+  refundBps: number;
+  tierHoursBefore: number | null;
+}
+
 export interface Category {
   id: string;
   name: string;
@@ -81,6 +102,8 @@ export interface ProviderProfile {
   deposit: Money;
   depositRateBps: number;
   cancellationWindowHours: number;
+  /** Issue #349: tiered schedule plus provider-cancel/no-show terms. */
+  cancellationPolicy?: CancellationPolicy;
   maxBookingDaysAhead: number | null;
   bufferMinutes: number;
   /** Issue #151: reminder timing for provider */
@@ -286,6 +309,10 @@ export interface HoldSlotResponse {
   price: Money;
   /** UTC epoch seconds. */
   cancelDeadline: number;
+  /** Issue #349: the tiered policy frozen onto this booking. */
+  cancellationPolicy: CancellationPolicy;
+  /** Issue #349: exact client/provider amounts if cancelled now. */
+  cancellationOutcome: CancellationAmounts;
   /** UTC epoch seconds -- server clock at response time. */
   serverTime: number;
   provider: BookingProviderSummary;
@@ -377,6 +404,10 @@ export interface BookingView {
   slotStartsAt: number | null;
   disputeDeadline: number | null;
   cancelDeadline: number;
+  /** Issue #349: the shop's cancellation policy as frozen on this booking. */
+  cancellationPolicy: CancellationPolicy;
+  /** Issue #349: exact client/provider amounts if the client cancels now. */
+  cancellationOutcome: CancellationAmounts;
   /** UTC epoch seconds -- server clock at response time. Resynced on every
    * refetch so the free-cancellation countdown stays aligned with the
    * clock that will accept or refuse a cancel. */

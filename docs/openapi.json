@@ -37493,6 +37493,9 @@
           "cancellationWindowHours": {
             "type": "number"
           },
+          "cancellationPolicy": {
+            "$ref": "#/components/schemas/CancellationPolicy"
+          },
           "minimumNoticeMinutes": {
             "type": "number"
           },
@@ -37594,6 +37597,7 @@
           "deposit",
           "depositRateBps",
           "cancellationWindowHours",
+          "cancellationPolicy",
           "minimumNoticeMinutes",
           "maxBookingDaysAhead",
           "bufferMinutes",
@@ -37608,6 +37612,47 @@
           "slots",
           "reviews",
           "reviewSummary"
+        ]
+      },
+      "CancellationPolicy": {
+        "type": "object",
+        "properties": {
+          "tiers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CancellationTier"
+            }
+          },
+          "providerCancelRefundBps": {
+            "type": "number"
+          },
+          "clientNoShowRefundBps": {
+            "type": "number"
+          },
+          "providerNoShowRefundBps": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "tiers",
+          "providerCancelRefundBps",
+          "clientNoShowRefundBps",
+          "providerNoShowRefundBps"
+        ]
+      },
+      "CancellationTier": {
+        "type": "object",
+        "properties": {
+          "hoursBefore": {
+            "type": "number"
+          },
+          "refundBps": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "hoursBefore",
+          "refundBps"
         ]
       },
       "ProviderBreak": {
@@ -38143,6 +38188,12 @@
           "cancelDeadline": {
             "type": "number"
           },
+          "cancellationPolicy": {
+            "$ref": "#/components/schemas/CancellationPolicy"
+          },
+          "cancellationOutcome": {
+            "$ref": "#/components/schemas/CancellationAmounts"
+          },
           "serverTime": {
             "type": "number"
           },
@@ -38170,6 +38221,8 @@
           "balance",
           "price",
           "cancelDeadline",
+          "cancellationPolicy",
+          "cancellationOutcome",
           "serverTime",
           "provider",
           "intakeAnswers"
@@ -38189,6 +38242,38 @@
         "required": [
           "amount",
           "asset"
+        ]
+      },
+      "CancellationAmounts": {
+        "type": "object",
+        "properties": {
+          "clientAmount": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "providerAmount": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "refundBps": {
+            "type": "number"
+          },
+          "tierHoursBefore": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          }
+        },
+        "required": [
+          "clientAmount",
+          "providerAmount",
+          "refundBps",
+          "tierHoursBefore"
         ]
       },
       "BookingProviderSummary": {
@@ -39358,6 +39443,12 @@
           "cancelDeadline": {
             "type": "number"
           },
+          "cancellationPolicy": {
+            "$ref": "#/components/schemas/CancellationPolicy"
+          },
+          "cancellationOutcome": {
+            "$ref": "#/components/schemas/CancellationAmounts"
+          },
           "serverTime": {
             "type": "number"
           },
@@ -39489,6 +39580,8 @@
           "slotStartsAt",
           "disputeDeadline",
           "cancelDeadline",
+          "cancellationPolicy",
+          "cancellationOutcome",
           "serverTime",
           "lastReconciledAt",
           "entryArchived",
